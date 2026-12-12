@@ -38,7 +38,14 @@ type Config struct {
 	ProbeBody      string
 	ProbeTimeout   time.Duration
 	AllowCIDRs     []netip.Prefix // besides the Pi's own addresses, who may call the controller
+	KeysDir        string         // API keys, one file per key; empty: no keys are checked
+	AuthMode       string         // authEnforce or authLog
 }
+
+const (
+	authEnforce = "enforce" // a request without a valid key gets 401
+	authLog     = "log"     // it is let through and logged, for rolling keys out
+)
 
 func env(k, def string) string {
 	if v := os.Getenv(k); v != "" {
@@ -91,5 +98,14 @@ func LoadConfig() Config {
 		ProbeBody:      env("SNOOZE_PROBE_BODY", `{"messages":[{"role":"user","content":"hi"}],"max_tokens":1}`),
 		ProbeTimeout:   envDur("SNOOZE_PROBE_TIMEOUT", "60s"),
 		AllowCIDRs:     parsePrefixes(split(env("SNOOZE_ALLOW_CIDRS", "10.42.0.0/24"))),
+		KeysDir:        env("SNOOZE_KEYS_DIR", ""),
+		AuthMode:       authMode(env("SNOOZE_AUTH_MODE", authEnforce)),
 	}
+}
+
+func authMode(s string) string {
+	if s != authEnforce && s != authLog {
+		panic("SNOOZE_AUTH_MODE: want enforce or log, got " + s)
+	}
+	return s
 }

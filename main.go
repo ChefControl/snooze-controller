@@ -41,8 +41,10 @@ type Controller struct {
 	mu   sync.Mutex
 	mem  map[string]*nodeMem
 	kick chan struct{}
+	keys *KeyStore // nil: no API keys are checked
 
 	snoozes, wakes, wakeFailures, recoveries int
+	authCounts                               map[authCount]int
 }
 
 func (c *Controller) memFor(node string) *nodeMem {
@@ -60,6 +62,10 @@ func (c *Controller) ServeAuth(w http.ResponseWriter, r *http.Request) {
 	path := r.Header.Get("X-Forwarded-Uri")
 	if u, err := url.Parse(path); err == nil {
 		path = u.Path
+	}
+	// The key comes first: a refused request never counts as activity and never wakes a node.
+	if !c.checkKey(w, r, path) {
+		return
 	}
 	noWake := false
 	for _, p := range c.cfg.NoWakePaths {
@@ -108,6 +114,12 @@ func (c *Controller) ServeMetrics(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, "# TYPE snooze_wakes_total counter\nsnooze_wakes_total %d\n", c.wakes)
 	fmt.Fprintf(w, "# TYPE snooze_wake_failures_total counter\nsnooze_wake_failures_total %d\n", c.wakeFailures)
 	fmt.Fprintf(w, "# TYPE snooze_recoveries_total counter\nsnooze_recoveries_total %d\n", c.recoveries)
+	if c.keys != nil {
+		fmt.Fprintf(w, "# TYPE snooze_auth_requests_total counter\n")
+		for k, n := range c.authCounts {
+			fmt.Fprintf(w, "snooze_auth_requests_total{key=%q,result=%q} %d\n", k.key, k.result, n)
+		}
+	}
 	fmt.Fprintf(w, "# TYPE snooze_state gauge\n")
 	for n, m := range c.mem {
 		for _, s := range []State{Awake, Snoozing, Waking} {
@@ -368,6 +380,15 @@ func main() {
 		log.Fatal(err)
 	}
 	c := &Controller{cfg: cfg, kube: &Kube{c: cs, cfg: cfg}, mem: map[string]*nodeMem{}, kick: make(chan struct{}, 1)}
+	if cfg.KeysDir != "" {
+		c.keys = NewKeyStore(cfg.KeysDir)
+		if c.keys.err != nil {
+			log.Fatalf("SNOOZE_KEYS_DIR: %v", c.keys.err)
+		}
+		logf("API keys: %d loaded from %s (%s), mode %s", len(c.keys.Names()), cfg.KeysDir, strings.Join(c.keys.Names(), ", "), cfg.AuthMode)
+	} else {
+		logf("API keys: none configured (SNOOZE_KEYS_DIR unset), every request is let through")
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/auth", c.ServeAuth)

@@ -1,0 +1,50 @@
+image:
+  repository: ghcr.io/chefcontrol/snooze-controller
+  # Defaults to the chart's appVersion. Set digest (sha256:...) to pin it; the digest wins over the tag.
+  tag: ""
+  digest: ""
+  pullPolicy: IfNotPresent
+
+# The controller runs on the host network (Wake-on-LAN packets are LAN broadcasts) on an
+# always-on node, normally the control plane.
+nodeSelector: {}
+tolerations:
+  - key: node-role.kubernetes.io/control-plane
+    operator: Exists
+    effect: NoSchedule
+
+# SNOOZE_* settings (see the README); every value becomes an environment variable.
+config: {}
+#  SNOOZE_TZ: Europe/London
+#  SNOOZE_BROADCAST: 192.0.2.255,255.255.255.255
+#  SNOOZE_ALLOW_CIDRS: 10.42.0.0/24
+
+# API keys for the gateway. Create the Secret yourself, one entry per client, for example
+#   kubectl -n <namespace> create secret generic snooze-api-keys --from-file=webui=./webui.key
+# The chart only mounts it; key values never go into values or the chart. Leave existingSecret
+# empty to check no keys. mode: enforce (401 without a valid key) or log (let through, log it).
+auth:
+  existingSecret: ""
+  mode: enforce
+
+# The Traefik Middlewares to put on the entrypoint that serves the sleeping node:
+# <wake.name> (ForwardAuth to this controller) and <hold.name> (Retry while the node wakes).
+traefik:
+  enabled: true
+  wake:
+    name: snooze-wake
+    node: ""          # the node name requests on this entrypoint should wake (required)
+  hold:
+    name: snooze-hold
+    attempts: 60
+    initialInterval: 2s
+    timeout: 150s
+
+port: 8090
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+  limits:
+    memory: 128Mi

@@ -19,7 +19,13 @@ jobs:
           go-version-file: go.mod
       - run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
-      - run: go test ./...
+      - run: go test -race ./...
+      - uses: azure/setup-helm@v5
+      - name: Chart lint and render
+        run: |
+          helm lint charts/snooze-controller --strict --set traefik.wake.node=example
+          helm template t charts/snooze-controller --set traefik.wake.node=example \
+            --set auth.existingSecret=keys --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 >/dev/null
 
   image:
     # Publishes ghcr.io/<owner>/snooze-controller on pushes to main and on v* tags, never on PRs.
@@ -58,3 +64,27 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - run: echo "Pushed ${{ fromJSON(steps.meta.outputs.json).tags[0] }} @ ${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
+
+  chart:
+    # Publishes the Helm chart as oci://ghcr.io/<owner>/charts/snooze-controller on v* tags,
+    # versioned (and its appVersion set) from the tag, after the image for that tag is pushed.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v5
+      - name: Package and push
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          echo "$TOKEN" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+          helm package charts/snooze-controller --version "$version" --app-version "$version" -d dist
+          helm push "dist/snooze-controller-$version.tgz" "oci://ghcr.io/$owner/charts" | tee push.txt
+          echo "Chart oci://ghcr.io/$owner/charts/snooze-controller:$version" >> "$GITHUB_STEP_SUMMARY"
+          grep -i digest push.txt >> "$GITHUB_STEP_SUMMARY" || true

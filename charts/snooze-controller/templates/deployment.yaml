@@ -1,0 +1,61 @@
+{{- if not (has .Values.auth.mode (list "enforce" "log")) }}
+{{- fail "auth.mode must be enforce or log" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "snooze.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "snooze.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "snooze.name" . }}
+  template:
+    metadata:
+      labels: {{- include "snooze.labels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      serviceAccountName: {{ include "snooze.name" . }}
+      # Host network: wake packets are LAN broadcasts, and the probe reaches pod IPs over the CNI.
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: controller
+          image: {{ include "snooze.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "snooze.name" . }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.port }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ .Values.port }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ .Values.port }}
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          {{- with .Values.auth.existingSecret }}
+          volumeMounts:
+            - name: api-keys
+              mountPath: /etc/snooze/keys
+              readOnly: true
+      volumes:
+        - name: api-keys
+          secret:
+            secretName: {{ . }}
+          {{- end }}

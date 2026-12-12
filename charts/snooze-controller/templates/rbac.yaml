@@ -1,0 +1,70 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "snooze.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "snooze.labels" . | nindent 4 }}
+---
+# Nodes: watch, label, annotate, cordon; pods: find the ones to probe and set their readiness gate.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "snooze.name" . }}
+  labels: {{- include "snooze.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list, watch, patch]
+  - apiGroups: [""]
+    resources: [nodes/status, pods/status]
+    verbs: [patch]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "snooze.name" . }}
+  labels: {{- include "snooze.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "snooze.name" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "snooze.name" . }}
+    namespace: {{ .Release.Namespace }}
+---
+# The suspend Jobs live in the release namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: snooze-jobs
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "snooze.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, create, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: snooze-jobs
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "snooze.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: snooze-jobs
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "snooze.name" . }}
+    namespace: {{ .Release.Namespace }}
