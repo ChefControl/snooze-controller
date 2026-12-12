@@ -23,19 +23,15 @@ host: its own addresses, and `SNOOZE_ALLOW_CIDRS`, normally the pod subnet where
 Everyone else gets 403.
 
 ```mermaid
-flowchart LR
-  client([Client])
-  subgraph always["Always-on node"]
-    traefik["Traefik entrypoint"]
-    ctrl["snooze-controller"]
-  end
-  subgraph gpu["Sleeping node"]
-    pod["LLM pod"]
-  end
-  client -- "1. request with API key" --> traefik
-  traefik -- "2. ForwardAuth: may it pass?" --> ctrl
-  ctrl -. "3. Wake-on-LAN if asleep" .-> pod
-  traefik -- "4. forward once the pod is ready" --> pod
+flowchart TB
+  client(["Client"])
+  traefik["Traefik entrypoint<br/>(always-on node)"]
+  ctrl["snooze-controller<br/>(always-on node)"]
+  pod["LLM pod<br/>(sleeping node)"]
+  client -->|"1. request with API key"| traefik
+  traefik -->|"2. may it pass?"| ctrl
+  ctrl -.->|"3. Wake-on-LAN if asleep"| pod
+  traefik -->|"4. forward when ready"| pod
 ```
 
 When the node has been idle long enough, the controller does the reverse: it marks the pods not
