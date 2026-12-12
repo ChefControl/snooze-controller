@@ -24,46 +24,51 @@ Everyone else gets 403.
 
 ```mermaid
 flowchart LR
-  client([Client]) -->|":8081"| traefik
-  subgraph always-on node
-    traefik[Traefik<br/>snooze-wake → snooze-hold]
-    ctrl[snooze-controller<br/>host network :8090]
+  client([Client])
+  subgraph always["Always-on node"]
+    traefik["Traefik entrypoint"]
+    ctrl["snooze-controller"]
   end
-  subgraph sleeping node
-    pod[LLM pod<br/>readiness gate snooze/awake]
-    job[Suspend Job<br/>systemctl suspend]
+  subgraph gpu["Sleeping node"]
+    pod["LLM pod"]
   end
-  traefik -->|"ForwardAuth /auth"| ctrl
-  traefik -->|"Service → ready pods"| pod
-  ctrl -->|"Wake-on-LAN broadcast"| pod
-  ctrl -->|"Kubernetes API: labels, gates, Job"| job
-  ctrl -->|"open connections, /metrics"| traefik
+  client -- "1. request with API key" --> traefik
+  traefik -- "2. ForwardAuth: may it pass?" --> ctrl
+  ctrl -. "3. Wake-on-LAN if asleep" .-> pod
+  traefik -- "4. forward once the pod is ready" --> pod
 ```
+
+When the node has been idle long enough, the controller does the reverse: it marks the pods not
+ready and starts the suspend Job on that node.
 
 ## Request path
 
 ```mermaid
 sequenceDiagram
+  autonumber
   participant C as Client
   participant T as Traefik
-  participant S as Controller /auth
-  participant N as Node / pod
-  C->>T: POST /v1/chat/completions
-  T->>S: ForwardAuth (original headers)
-  alt missing or wrong API key
-    S-->>T: 401
-    T-->>C: 401 (nothing counted, no wake)
-  else no-wake path (/v1/models …) while not awake
-    S-->>T: 503 "asleep"
-    T-->>C: 503 at once
-  else accepted
-    S->>S: record activity; if snoozing, ask for a wake
-    S-->>N: Wake-on-LAN packet (if snoozing)
-    S-->>T: 200
-    T->>N: forward; snooze-hold retries until the pod is ready (≤150 s)
-    N-->>C: response
-  end
+  participant S as snooze-controller
+  participant N as Sleeping node
+  C->>T: POST /v1/chat/completions with API key
+  T->>S: ForwardAuth /auth
+  Note over S: key valid, activity recorded
+  S-)N: Wake-on-LAN packet
+  S-->>T: 200 OK, let it through
+  Note over T: snooze-hold retries the backend for up to 150 s
+  N->>N: resumes from RAM
+  S->>N: probe answers 200, open readiness gate
+  T->>N: forward the request
+  N-->>C: response
 ```
+
+Other answers from `/auth` go straight back to the client, without waking anything:
+
+| Request | Answer |
+| --- | --- |
+| No key, or a wrong key | 401 at once; not counted as activity |
+| A no-wake path (`/v1/models`, `/health`) while the node is not awake | 503 at once |
+| Any request while the node is awake | 200; Traefik forwards it straight away |
 
 `/auth` always answers at once. The waiting happens in Traefik's Retry middleware, not in the
 controller.
@@ -78,15 +83,21 @@ requests (the next request makes a new one).
 
 ```mermaid
 stateDiagram-v2
-  direction LR
   [*] --> awake
-  awake --> snoozing: idle ≥ snooze/after (20m)<br/>and nothing holds it awake
-  snoozing --> waking: a request arrived after snooze/since
-  snoozing --> awake: Recover. Answering, Job ≥ 2m old,<br/>probe OK (never slept, or woke by itself)
-  waking --> awake: answering, Job ≥ 45s old, probe OK
-  waking --> snoozing: no success 3m after the wake started<br/>(event SnoozeWakeFailed)
-  waking --> waking: resend a packet every 5s
+  awake --> snoozing: idle for 20m
+  snoozing --> waking: request arrives
+  waking --> awake: probe OK
+  waking --> snoozing: no answer in 3m
+  snoozing --> awake: never slept
 ```
+
+| Transition | When |
+| --- | --- |
+| awake → snoozing | Idle for `snooze/after` (20m) and nothing holds it awake (conditions below). |
+| snoozing → waking | An accepted request arrived after the node went to sleep. A packet is resent every 5 s while waking. |
+| waking → awake | The node answers (Ready, fresh kubelet Lease), its suspend Job is at least 45 s old, and the probe returns 200. |
+| waking → snoozing | Nothing of that within 3m of the wake starting (event `SnoozeWakeFailed`). The next request tries again. |
+| snoozing → awake | The node is still answering 2m after its suspend Job was created and the probe passes: it never slept, or woke by itself. |
 
 **awake → snoozing** happens when all of these hold:
 - `snooze/enabled=true`;

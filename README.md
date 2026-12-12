@@ -18,10 +18,10 @@ See [docs/architecture.md](docs/architecture.md).
 
 ```mermaid
 flowchart LR
-  C([client]) --> T[Traefik<br/>ForwardAuth + Retry] --> P[pod on the GPU node]
-  T -- /auth --> S[snooze-controller]
-  S -- Wake-on-LAN --> P
-  S -- suspend Job --> P
+  client([Client]) -- "1. request" --> traefik["Traefik"]
+  traefik -- "2. key check" --> ctrl["snooze-controller"]
+  ctrl -. "3. Wake-on-LAN" .-> pod["Pod on the GPU node"]
+  traefik -- "4. forward" --> pod
 ```
 
 ## Install
