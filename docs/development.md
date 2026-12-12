@@ -9,7 +9,7 @@ internal/access/           source allowlist and API keys
 internal/traefik/          open connections from Traefik's metrics
 internal/wol/              Wake-on-LAN packets
 charts/snooze-controller/  Helm chart
-docs/                      architecture, configuration, this file
+docs/                      architecture, operations, configuration, this file
 ```
 
 `Decide` in `internal/controller/machine.go` is the whole state machine as a pure function of an

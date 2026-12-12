@@ -1,43 +1,68 @@
 # Architecture
 
-snooze-controller lets one power-hungry node, typically a GPU machine serving an LLM, sleep
-(suspend to RAM) when nobody uses it, and wakes it on the next request. Clients notice nothing
-except a longer first response after a wake (typically about 30 s).
+snooze-controller lets one power-hungry node, typically a GPU machine serving an LLM, suspend to
+RAM when nobody uses it, and wakes it on the next request. Its pods stay bound to it while it
+sleeps, so a wake only waits for the machine to resume (typically 30 to 40 s): nothing is
+rescheduled and no model is reloaded.
 
-## Components
+- [At a glance](#at-a-glance)
+- [Waking up: the request path](#waking-up-the-request-path)
+- [Going to sleep](#going-to-sleep)
+- [State machine](#state-machine)
+- [API keys](#api-keys)
+- [What a workload needs](#what-a-workload-needs)
 
-| Component | Where it runs | Role |
-| --- | --- | --- |
-| **Traefik entrypoint** (e.g. port 8081) | always-on node | The only way in. Two Middlewares sit on it, in this order: `snooze-wake` and `snooze-hold`. |
-| **`snooze-wake`** (ForwardAuth) | Traefik | Calls the controller's `/auth` before every request. A non-2xx answer goes straight back to the client. |
-| **`snooze-hold`** (Retry) | Traefik | Retries the backend connection while the node wakes (default 60 attempts, 2 s apart, 150 s at most). |
-| **Controller** | always-on node, host network, port 8090 | Answers `/auth`, runs the state machine every 5 s, and sends Wake-on-LAN packets. |
-| **Wake-on-LAN** | from the controller's host to the LAN | A magic packet for the node's MAC (`snooze/mac` annotation), sent to each `SNOOZE_BROADCAST` address on UDP ports 9 and 7. |
-| **Suspend Job** `snooze-<node>` | the sleeping node | A one-shot privileged pod (`hostPID`, `nsenter -t 1 … systemctl suspend`) that puts the node to sleep. No retries, and it tolerates every taint, so nothing replaces it while the node sleeps. |
-| **Readiness gate** `snooze/awake` | pods on the sleeping node | Pods that list this gate in `spec.readinessGates` are marked not ready before the node sleeps, and ready again only once a wake is confirmed. Traefik therefore never routes to a sleeping pod. |
-| **Probe** (`snooze/probe` pod annotation) | the controller, against the pod IP | A 1-token generation (`SNOOZE_PROBE_BODY`) that must answer 200 before a node counts as awake. |
-
-The controller runs on the host network because Wake-on-LAN packets are LAN broadcasts. That also
-exposes port 8090 on every interface of its host, so the controller answers only callers on that
-host: its own addresses, and `SNOOZE_ALLOW_CIDRS`, normally the pod subnet where Traefik runs.
-Everyone else gets 403.
+## At a glance
 
 ```mermaid
 flowchart TB
-  client(["Client"])
-  traefik["Traefik entrypoint<br/>(always-on node)"]
-  ctrl["snooze-controller<br/>(always-on node)"]
-  pod["LLM pod<br/>(sleeping node)"]
-  client -->|"1. request with API key"| traefik
-  traefik -->|"2. may it pass?"| ctrl
-  ctrl -.->|"3. Wake-on-LAN if asleep"| pod
-  traefik -->|"4. forward when ready"| pod
+  client(["Client<br/>(chat UI, CLI, scripts)"])
+  subgraph on["Always-on node"]
+    traefik["Traefik entrypoint<br/>snooze-wake, then snooze-hold"]
+    ctrl["snooze-controller<br/>host network, :8090"]
+    secret[("API-key Secret")]
+  end
+  subgraph off["Sleeping node"]
+    pod["Workload pod<br/>readiness gate snooze/awake"]
+    job["Suspend Job<br/>only while snoozing"]
+  end
+  client --> traefik
+  traefik -->|"ForwardAuth /auth"| ctrl
+  secret -.->|mounted| ctrl
+  traefik -->|"forward when ready"| pod
+  ctrl -.->|"Wake-on-LAN"| off
+  ctrl -.->|"creates when idle"| job
 ```
 
-When the node has been idle long enough, the controller does the reverse: it marks the pods not
-ready and starts the suspend Job on that node.
+| Component | Runs on | Role |
+| --- | --- | --- |
+| Traefik entrypoint | always-on node | The only way in. Two Middlewares sit on it, in this order: `snooze-wake` (ForwardAuth to the controller; a non-2xx answer goes straight back to the client) and `snooze-hold` (Retry: holds requests while the node wakes, 60 × 2 s, 150 s at most). |
+| snooze-controller | always-on node, host network | Answers `/auth`, reconciles every 5 s, and sends Wake-on-LAN packets. It uses the host network because those packets are LAN broadcasts. For the same reason it answers only callers on its own host and in `SNOOZE_ALLOW_CIDRS` (Traefik's pod subnet); everyone else gets 403. |
+| Wake-on-LAN | controller host → LAN | A magic packet for the node's `snooze/mac`, sent to each `SNOOZE_BROADCAST` address on UDP ports 9 and 7. |
+| Suspend Job `snooze-NODE` | sleeping node | A one-shot privileged pod (`hostPID`, `nsenter -t 1 … systemctl suspend`). It never retries and tolerates every taint, so nothing replaces it while the node sleeps. |
+| Readiness gate `snooze/awake` | workload pods | Set to False before the node sleeps and True after a confirmed wake, so Traefik never routes to a sleeping pod. |
+| Probe `snooze/probe` | controller → pod IP | A 1-token generation that must answer 200 before a wake counts. |
 
-## Request path
+The controller keeps no state that matters. Each node's `snooze/state` label, its `snooze/since`
+annotation and the suspend Job say where it stands, so a restart carries on from there. Only the
+last activity time and pending wake requests live in memory: losing the first delays the next
+snooze, and the next request repeats the second.
+
+## Waking up: the request path
+
+Every request first goes to `/auth`, which decides at once:
+
+```mermaid
+flowchart TD
+  req(["Request on the entrypoint"]) --> key{"Valid API key?"}
+  key -->|no| deny["401<br/>not counted, no wake"]
+  key -->|yes| nowake{"No-wake path,<br/>node not awake?"}
+  nowake -->|yes| busy["503 at once"]
+  nowake -->|no| ok["200: record activity,<br/>wake the node if it sleeps"]
+```
+
+The no-wake paths (`SNOOZE_NO_WAKE_PATHS`: `/health`, `/healthz`, `/v1/models`) let clients poll
+without waking anything. When the node sleeps, an accepted request goes like this:
 
 ```mermaid
 sequenceDiagram
@@ -46,36 +71,57 @@ sequenceDiagram
   participant T as Traefik
   participant S as snooze-controller
   participant N as Sleeping node
-  C->>T: POST /v1/chat/completions with API key
+  C->>T: POST /v1/chat/completions (API key)
   T->>S: ForwardAuth /auth
-  Note over S: key valid, activity recorded
   S-)N: Wake-on-LAN packet
-  S-->>T: 200 OK, let it through
-  Note over T: snooze-hold retries the backend for up to 150 s
-  N->>N: resumes from RAM
-  S->>N: probe answers 200, open readiness gate
+  S-->>T: 200, let it through
+  rect rgba(127, 127, 127, 0.12)
+    Note over T,N: snooze-hold retries the backend, up to 150 s
+    N->>N: resume from RAM
+    S->>N: probe the pod (1-token generation)
+    S->>N: open the readiness gate
+  end
   T->>N: forward the request
   N-->>C: response
 ```
 
-Other answers from `/auth` go straight back to the client, without waking anything:
+`/auth` never blocks; the waiting happens in Traefik. While the node is waking, the controller
+resends a packet every 5 s.
 
-| Request | Answer |
-| --- | --- |
-| No key, or a wrong key | 401 at once; not counted as activity |
-| A no-wake path (`/v1/models`, `/health`) while the node is not awake | 503 at once |
-| Any request while the node is awake | 200; Traefik forwards it straight away |
+## Going to sleep
 
-`/auth` always answers at once. The waiting happens in Traefik's Retry middleware, not in the
-controller.
+Every 5 s the controller checks each node with `snooze/enabled=true`. It suspends one when all of
+these hold:
+
+- the node is answering: `Ready`, and its kubelet Lease was renewed in the last 25 s;
+- the last activity was at least `snooze/after` ago (default 20m). Activity is an accepted request,
+  or any connection still open on the entrypoint, so a long streamed answer counts;
+- it is outside its `snooze/stay-awake` window;
+- no Job pods from other namespaces are running on it;
+- Traefik's metrics could be read (when in doubt, it stays awake).
+
+```mermaid
+sequenceDiagram
+  participant S as snooze-controller
+  participant K as Kubernetes API
+  participant N as Sleeping node
+  Note over S: idle for 20m, nothing holds it awake
+  S->>K: label snooze/state=snoozing
+  S->>K: cordon the node
+  S->>K: readiness gate snooze/awake = False
+  Note right of K: Traefik stops routing to the pods
+  S->>K: node condition MaintenanceInProgress
+  S->>K: create Job snooze-NODE
+  K->>N: run the Job (privileged, hostPID)
+  N->>N: systemctl suspend
+  Note over N: asleep, pods kept in RAM
+```
+
+The label is written first and the Job last, so a crash at any step leaves a state the controller
+recovers from. Waking undoes the steps in reverse: delete the Job (so it can never run twice), open
+the gates, uncordon, clear the condition, and set the label to `awake`.
 
 ## State machine
-
-Each node with the label `snooze/enabled` has a state in its `snooze/state` label. The controller
-keeps no state of its own that matters: the label, the `snooze/since` annotation (when the state
-was entered) and the suspend Job say where a node stands, so a restart carries on from there.
-In memory it keeps only the last activity time (losing it delays a snooze) and pending wake
-requests (the next request makes a new one).
 
 ```mermaid
 stateDiagram-v2
@@ -87,83 +133,37 @@ stateDiagram-v2
   snoozing --> awake: never slept
 ```
 
-| Transition | When |
-| --- | --- |
-| awake → snoozing | Idle for `snooze/after` (20m) and nothing holds it awake (conditions below). |
-| snoozing → waking | An accepted request arrived after the node went to sleep. A packet is resent every 5 s while waking. |
-| waking → awake | The node answers (Ready, fresh kubelet Lease), its suspend Job is at least 45 s old, and the probe returns 200. |
-| waking → snoozing | Nothing of that within 3m of the wake starting (event `SnoozeWakeFailed`). The next request tries again. |
-| snoozing → awake | The node is still answering 2m after its suspend Job was created and the probe passes: it never slept, or woke by itself. |
-
-**awake → snoozing** happens when all of these hold:
-- `snooze/enabled=true`;
-- the node is answering: `Ready`, and its kubelet Lease was renewed in the last 25 s;
-- it is outside its `snooze/stay-awake` window (`HH:MM-HH:MM`, in `SNOOZE_TZ`);
-- no Job pods from other namespaces are running on it;
-- Traefik's metrics are readable and show no open connections on the entrypoint;
-- the last activity is at least `snooze/after` ago (default `SNOOZE_DEFAULT_AFTER`, 20m).
-
-Activity is any accepted `/auth` request outside the no-wake paths, plus any open connection on the
-entrypoint at a tick, so a long streaming answer keeps the node awake.
-
-The steps run label first and Job last, so a crash at any point leaves a state the machine
-recovers from:
-1. set `snooze/state=snoozing` and `snooze/since`;
-2. cordon the node;
-3. set the `snooze/awake` gate to False on its pods;
-4. add the node condition `MaintenanceInProgress` (reason `Snoozing`);
-5. create the suspend Job.
-
-**waking → awake** runs the steps in the opposite order: delete the Job (so it can never run
-again), open the gates, uncordon, clear the condition, set `snooze/state=awake`. The idle clock then
-starts again from the wake.
-
-**Timeouts** (all configurable, see [configuration](configuration.md)):
-
-| Setting | Default | Meaning |
+| Transition | When | Setting |
 | --- | --- | --- |
-| `SNOOZE_SETTLE` | 45s | A node counts as awake only this long after the suspend Job was created, so it isn't seen as answering in the seconds before it actually sleeps. |
-| `SNOOZE_DEADLINE` | 3m | Waking gives up after this; the next request tries again. |
-| `SNOOZE_RECOVERY` | 2m | A node still answering this long after its Job was created never slept, so it goes back to awake. |
-| `SNOOZE_RESEND` | 5s | Wake packets are resent this often while waking. |
-| `SNOOZE_TICK` | 5s | Reconcile interval; a request asking for a wake triggers one at once. |
+| awake → snoozing | Idle long enough and nothing holds it awake (see above). | `snooze/after`, `SNOOZE_DEFAULT_AFTER` (20m) |
+| snoozing → waking | An accepted request arrived after the node went to sleep. | |
+| waking → awake | The node answers, its Job is old enough that it really slept, and the probe returns 200. | `SNOOZE_SETTLE` (45s) |
+| waking → snoozing | No success in time. Event `SnoozeWakeFailed`; the next request tries again. | `SNOOZE_DEADLINE` (3m) |
+| snoozing → awake | Still answering well after the Job started: it never slept, or woke by itself. | `SNOOZE_RECOVERY` (2m) |
 
-Every state has a way back to awake, and a node whose label is missing or unknown is treated as
-awake.
+Every state has a way back to awake, and a missing or unknown label counts as awake.
 
 ## API keys
 
-With `SNOOZE_KEYS_DIR` set (the chart's `auth.existingSecret`), `/auth` checks a key before anything
-else, so a request without a valid key never counts as activity and never wakes the node.
+With `auth.existingSecret` set in the chart (`SNOOZE_KEYS_DIR` for the binary), the key check comes
+before anything else in `/auth`.
 
-- **Where keys come from:** a directory, normally a mounted Secret with one entry per client. The
-  file name is the key's name and the content is the key. The directory is re-read every 10 s, so
-  adding or revoking a client needs no restart. If the directory becomes unreadable, the last good
-  set is kept.
-- **What clients send:** `Authorization: Bearer <key>` (OpenAI-style clients) or
-  `x-api-key: <key>` (Anthropic-style clients). Traefik's ForwardAuth passes the original headers
-  on to `/auth`.
-- **How keys are compared:** the presented key is hashed with SHA-256 and compared in constant
-  time with every stored key's hash, without stopping at a match. Timing therefore reveals neither
-  a key nor its length.
-- **Modes:** `SNOOZE_AUTH_MODE=enforce` answers 401 with a JSON error. `log` lets the request
-  through and logs `would refuse …`, which is useful while moving clients to keys.
-- **What is visible:** keys are never logged. Logs show the method, path, `X-Forwarded-For` and
-  user agent of refused requests. `/metrics` counts `snooze_auth_requests_total{key,result}`, where
-  `key` is the key's name and `result` is `accepted`, `missing` or `unknown`.
-- **Which paths:** every path needs a key, the no-wake paths included.
+- **Keys:** a Secret with one entry per client. The entry name is the key's name and the value is
+  the key. It is re-read every 10 s, so adding or revoking a client needs no restart.
+- **Sending:** clients send `Authorization: Bearer <key>` or `x-api-key: <key>`. ForwardAuth passes
+  the original headers to `/auth`.
+- **Comparing:** the presented key is hashed with SHA-256 and compared in constant time with every
+  stored hash, without stopping at a match.
+- **Visibility:** keys are never logged. Refusals are logged with method, path, `X-Forwarded-For`
+  and user agent. `/metrics` counts `snooze_auth_requests_total{key,result}`, where `key` is a key's
+  name and `result` is `accepted`, `missing` or `unknown`.
+- **Rollout:** `auth.mode: log` lets requests through and logs `would refuse …`, for moving
+  clients over before you switch to `enforce`.
 
-## What runs where
+## What a workload needs
 
-| Always-on node (e.g. a Raspberry Pi control plane) | Sleeping node (e.g. a GPU PC) |
-| --- | --- |
-| Traefik with the entrypoint and both Middlewares | The workload (e.g. an LLM server), with the `snooze/awake` readiness gate and a `snooze/probe` annotation |
-| snooze-controller (Deployment, 1 replica, host network) | The suspend Job, only while snoozing |
-| The API-key Secret, mounted into the controller | Wake-on-LAN enabled in firmware and on the NIC |
-
-A sleeping node goes `NotReady`/unreachable, and Kubernetes would normally evict its pods after
-5 minutes. The workload stays bound because it tolerates that forever. When the node wakes, the
-same pods carry on, with the model still loaded in memory. A workload needs:
+A sleeping node becomes unreachable, and Kubernetes would normally evict its pods after 5 minutes.
+The workload stays bound because it tolerates that indefinitely:
 
 ```yaml
 # Deployment pod template
@@ -178,4 +178,5 @@ spec:
     - {key: node.kubernetes.io/unreachable, operator: Exists, effect: NoExecute}
 ```
 
-The node needs `snooze/enabled=true` (label) and `snooze/mac=<MAC>` (annotation).
+The node needs the label `snooze/enabled=true`, the annotation `snooze/mac=<MAC>`, and
+Wake-on-LAN enabled in its firmware and on its network card.
