@@ -17,11 +17,15 @@ its pods not ready through a readiness gate, and runs a one-shot Job that suspen
 See [docs/architecture.md](docs/architecture.md).
 
 ```mermaid
-flowchart LR
-  client([Client]) -- "1. request" --> traefik["Traefik"]
-  traefik -- "2. key check" --> ctrl["snooze-controller"]
-  ctrl -. "3. Wake-on-LAN" .-> pod["Pod on the GPU node"]
-  traefik -- "4. forward" --> pod
+flowchart TB
+  client(["Client"])
+  traefik["Traefik entrypoint"]
+  ctrl["snooze-controller"]
+  pod["LLM pod on the GPU node"]
+  client -->|"1. request with API key"| traefik
+  traefik -->|"2. may it pass?"| ctrl
+  ctrl -.->|"3. Wake-on-LAN if asleep"| pod
+  traefik -->|"4. forward when ready"| pod
 ```
 
 ## Install
