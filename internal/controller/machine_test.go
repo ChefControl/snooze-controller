@@ -1,4 +1,4 @@
-package main
+package controller
 
 import (
 	"testing"
@@ -53,7 +53,7 @@ func TestSnoozing(t *testing.T) {
 	if got := Decide(o, tm); got != StartWake {
 		t.Errorf("request: got %v", got)
 	}
-	// Crash after the label but before the Job: the PC is still answering.
+	// Crash after the label but before the Job: the node is still answering.
 	o = snoozing()
 	o.JobExists = false
 	o.NodeAnswering = true
@@ -101,7 +101,7 @@ func TestWaking(t *testing.T) {
 	if got := Decide(o, tm); got != FinishWake {
 		t.Errorf("woke: got %v", got)
 	}
-	// A request seconds after the snooze started: the PC may not be asleep yet.
+	// A request seconds after the snooze started: the node may not be asleep yet.
 	o = waking()
 	o.JobCreated = t0.Add(-10 * time.Second)
 	o.NodeAnswering, o.ProbeOK = true, true

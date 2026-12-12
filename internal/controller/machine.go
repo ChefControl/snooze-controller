@@ -1,4 +1,4 @@
-package main
+package controller
 
 import "time"
 
@@ -46,7 +46,7 @@ const (
 	StartWake          // snoozing -> waking
 	ResendWake         // waking: send another packet (the loop throttles it)
 	FinishWake         // waking -> awake
-	Recover            // snoozing -> awake: the PC never slept, or woke on its own
+	Recover            // snoozing -> awake: the node never slept, or woke on its own
 	WakeFailed         // waking -> snoozing
 	CleanupJob         // awake with a leftover Snooze Job
 )

@@ -1,4 +1,4 @@
-package main
+package controller
 
 import (
 	"net/netip"
@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 	_ "time/tzdata" // the image has no zoneinfo
+
+	"snooze/controller/internal/access"
 )
 
 const (
@@ -37,7 +39,7 @@ type Config struct {
 	LeaseFreshness time.Duration
 	ProbeBody      string
 	ProbeTimeout   time.Duration
-	AllowCIDRs     []netip.Prefix // besides the Pi's own addresses, who may call the controller
+	AllowCIDRs     []netip.Prefix // besides the host's own addresses, who may call the controller
 	KeysDir        string         // API keys, one file per key; empty: no keys are checked
 	AuthMode       string         // authEnforce or authLog
 }
@@ -97,7 +99,7 @@ func LoadConfig() Config {
 		LeaseFreshness: envDur("SNOOZE_LEASE_FRESHNESS", "25s"),
 		ProbeBody:      env("SNOOZE_PROBE_BODY", `{"messages":[{"role":"user","content":"hi"}],"max_tokens":1}`),
 		ProbeTimeout:   envDur("SNOOZE_PROBE_TIMEOUT", "60s"),
-		AllowCIDRs:     parsePrefixes(split(env("SNOOZE_ALLOW_CIDRS", "10.42.0.0/24"))),
+		AllowCIDRs:     access.ParsePrefixes(split(env("SNOOZE_ALLOW_CIDRS", "10.42.0.0/24"))),
 		KeysDir:        env("SNOOZE_KEYS_DIR", ""),
 		AuthMode:       authMode(env("SNOOZE_AUTH_MODE", authEnforce)),
 	}

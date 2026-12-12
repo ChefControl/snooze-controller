@@ -5,7 +5,6 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ include "snooze.name" . }}
-  namespace: {{ .Release.Namespace }}
   labels: {{- include "snooze.labels" . | nindent 4 }}
 spec:
   replicas: 1

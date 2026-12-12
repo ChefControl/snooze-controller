@@ -1,4 +1,5 @@
-package main
+// Package traefik reads activity from Traefik's Prometheus metrics.
+package traefik
 
 import (
 	"bufio"

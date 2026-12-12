@@ -1,47 +1,60 @@
+# image is the controller image. Pin it with image.digest in production.
 image:
+  # image.repository is the registry and name of the image.
   repository: ghcr.io/chefcontrol/snooze-controller
-  # Defaults to the chart's appVersion. Set digest (sha256:...) to pin it; the digest wins over the tag.
+  # image.tag defaults to the chart's appVersion.
   tag: ""
+  # image.digest (sha256:...) pins the image and wins over image.tag.
   digest: ""
+  # image.pullPolicy is the container's imagePullPolicy.
   pullPolicy: IfNotPresent
 
-# The controller runs on the host network (Wake-on-LAN packets are LAN broadcasts) on an
-# always-on node, normally the control plane.
+# nodeSelector places the controller on an always-on node, normally the control plane.
+# It runs on the host network: Wake-on-LAN packets are LAN broadcasts.
 nodeSelector: {}
+
+# tolerations let it run on a control-plane node.
 tolerations:
   - key: node-role.kubernetes.io/control-plane
     operator: Exists
     effect: NoSchedule
 
-# SNOOZE_* settings (see the README); every value becomes an environment variable.
+# config sets any SNOOZE_* environment variable (see docs/configuration.md), for example:
+#   SNOOZE_TZ: Europe/London
+#   SNOOZE_BROADCAST: 192.0.2.255,255.255.255.255
+#   SNOOZE_ALLOW_CIDRS: 10.42.0.0/24
 config: {}
-#  SNOOZE_TZ: Europe/London
-#  SNOOZE_BROADCAST: 192.0.2.255,255.255.255.255
-#  SNOOZE_ALLOW_CIDRS: 10.42.0.0/24
 
-# API keys for the gateway. Create the Secret yourself, one entry per client, for example
-#   kubectl -n <namespace> create secret generic snooze-api-keys --from-file=webui=./webui.key
-# The chart only mounts it; key values never go into values or the chart. Leave existingSecret
-# empty to check no keys. mode: enforce (401 without a valid key) or log (let through, log it).
+# auth configures API keys for the gateway.
 auth:
+  # auth.existingSecret names a Secret you create, one entry per client (file name = key name):
+  #   kubectl -n <namespace> create secret generic snooze-api-keys --from-file=webui=./webui.key
+  # The chart only mounts it; key values never go into values. Empty: no keys are checked.
   existingSecret: ""
+  # auth.mode is "enforce" (401 without a valid key) or "log" (let through and log it).
   mode: enforce
 
-# The Traefik Middlewares to put on the entrypoint that serves the sleeping node:
-# <wake.name> (ForwardAuth to this controller) and <hold.name> (Retry while the node wakes).
+# traefik creates the two Middlewares to put, in this order, on the entrypoint that serves the node.
 traefik:
+  # traefik.enabled creates the Middlewares. Needs Traefik's CRDs.
   enabled: true
   wake:
+    # traefik.wake.name is the ForwardAuth Middleware: API key, activity, wake.
     name: snooze-wake
-    node: ""          # the node name requests on this entrypoint should wake (required)
+    # traefik.wake.node is the node that requests on this entrypoint wake (required).
+    node: ""
   hold:
+    # traefik.hold.name is the Retry Middleware that holds requests while the node wakes.
     name: snooze-hold
+    # traefik.hold.attempts, initialInterval and timeout bound that wait; keep it above the wake time.
     attempts: 60
     initialInterval: 2s
     timeout: 150s
 
+# port is the controller's HTTP port (/auth, /metrics, /healthz) on the host network.
 port: 8090
 
+# resources for the controller container.
 resources:
   requests:
     cpu: 10m

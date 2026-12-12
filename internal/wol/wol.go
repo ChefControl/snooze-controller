@@ -1,4 +1,5 @@
-package main
+// Package wol sends Wake-on-LAN magic packets.
+package wol
 
 import (
 	"encoding/hex"
@@ -7,8 +8,8 @@ import (
 	"strings"
 )
 
-// SendWOL sends a magic packet for mac to each broadcast address, on ports 9 and 7.
-func SendWOL(mac string, broadcasts []string) error {
+// Send sends a magic packet for mac to each broadcast address, on ports 9 and 7.
+func Send(mac string, broadcasts []string) error {
 	raw, err := hex.DecodeString(strings.NewReplacer(":", "", "-", "").Replace(mac))
 	if err != nil || len(raw) != 6 {
 		return fmt.Errorf("bad MAC %q", mac)

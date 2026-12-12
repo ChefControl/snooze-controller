@@ -7,7 +7,6 @@ apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata:
   name: {{ .Values.traefik.wake.name }}
-  namespace: {{ .Release.Namespace }}
   labels: {{- include "snooze.labels" . | nindent 4 }}
 spec:
   forwardAuth:
@@ -17,7 +16,6 @@ apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata:
   name: {{ .Values.traefik.hold.name }}
-  namespace: {{ .Release.Namespace }}
   labels: {{- include "snooze.labels" . | nindent 4 }}
 spec:
   retry:

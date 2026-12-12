@@ -4,7 +4,7 @@ description: Wake a sleeping Kubernetes node on request and suspend it when idle
 type: application
 # CI overwrites both from the git tag when it publishes the chart.
 version: 0.3.0
-appVersion: 0.3.0
+appVersion: "0.3.0"
 home: https://github.com/ChefControl/snooze-controller
 sources:
   - https://github.com/ChefControl/snooze-controller

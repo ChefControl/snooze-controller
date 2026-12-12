@@ -1,4 +1,4 @@
-package main
+package controller
 
 import (
 	"context"
@@ -140,7 +140,7 @@ func (k *Kube) DeleteJob(ctx context.Context, node string) error {
 }
 
 // CreateJob makes the Snooze Job. It can run only once: no retries, no restarts, and it tolerates
-// every taint so it is never evicted and replaced while the PC sleeps.
+// every taint so it is never evicted and replaced while the node sleeps.
 func (k *Kube) CreateJob(ctx context.Context, node string) error {
 	zero := int32(0)
 	priv := true
@@ -172,7 +172,7 @@ func (k *Kube) CreateJob(ctx context.Context, node string) error {
 }
 
 // Answering: Ready, and the kubelet renewed its Lease recently. The Ready condition alone
-// stays True for up to the grace period after the PC goes to sleep.
+// stays True for up to the grace period after the node goes to sleep.
 func (k *Kube) Answering(ctx context.Context, n *corev1.Node, now time.Time) bool {
 	ready := false
 	for _, c := range n.Status.Conditions {

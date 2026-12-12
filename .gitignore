@@ -1,3 +1,5 @@
 /snooze-controller
-*.tar
 /controller
+/dist/
+*.tar
+*.tgz

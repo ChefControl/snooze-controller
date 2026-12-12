@@ -1,4 +1,4 @@
-package main
+package access
 
 import (
 	"net/http"
@@ -13,33 +13,33 @@ func TestAllowedSource(t *testing.T) {
 		netip.MustParseAddr("100.64.0.40"), // tailscale0
 		netip.MustParseAddr("10.42.0.1"),   // cni0
 	}
-	cidrs := parsePrefixes([]string{"10.42.0.0/24"})
+	cidrs := ParsePrefixes([]string{"10.42.0.0/24"})
 	cases := []struct {
 		ip   string
 		want bool
 	}{
 		{"127.0.0.1", true},
 		{"::1", true},
-		{"192.0.2.61", true},        // the Pi itself, e.g. kubelet probes
+		{"192.0.2.61", true},        // the host itself, e.g. kubelet probes
 		{"::ffff:192.0.2.61", true}, // as a dual-stack listener reports it
-		{"10.42.0.12", true},        // Traefik's pod on the Pi
+		{"10.42.0.12", true},        // Traefik's pod on the host
 		{"::ffff:10.42.0.12", true},
-		{"10.42.1.11", false},   // a pod on the PC
-		{"192.0.2.58", false},   // the PC
+		{"10.42.1.11", false},   // a pod on another node
+		{"192.0.2.58", false},   // the sleeping node
 		{"192.0.2.20", false},   // anything else on the LAN
 		{"100.64.0.101", false}, // another Tailscale device
-		{"172.17.0.2", false},   // a Docker container on the Pi
+		{"172.17.0.2", false},   // a Docker container on the host
 	}
 	for _, c := range cases {
-		if got := allowedSource(netip.MustParseAddr(c.ip), local, cidrs); got != c.want {
-			t.Errorf("allowedSource(%s) = %v, want %v", c.ip, got, c.want)
+		if got := AllowedSource(netip.MustParseAddr(c.ip), local, cidrs); got != c.want {
+			t.Errorf("AllowedSource(%s) = %v, want %v", c.ip, got, c.want)
 		}
 	}
 }
 
-func TestOnlyFromPi(t *testing.T) {
+func TestOnlyLocal(t *testing.T) {
 	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
-	h := onlyFromPi(ok, parsePrefixes([]string{"10.42.0.0/24"}))
+	h := OnlyLocal(ok, ParsePrefixes([]string{"10.42.0.0/24"}))
 	for addr, want := range map[string]int{
 		"10.42.0.12:5000": http.StatusOK,
 		"127.0.0.1:5000":  http.StatusOK,

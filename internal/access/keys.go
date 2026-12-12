@@ -1,4 +1,4 @@
-package main
+package access
 
 import (
 	"crypto/sha256"
@@ -76,6 +76,13 @@ func (k *KeyStore) reload(now time.Time) {
 	k.keys, k.err = keys, nil
 }
 
+// Err is the error from the last read of the directory, or nil.
+func (k *KeyStore) Err() error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.err
+}
+
 // Names lists the loaded keys' names.
 func (k *KeyStore) Names() []string {
 	k.mu.Lock()
@@ -112,61 +119,10 @@ func (k *KeyStore) Match(presented string) (string, bool) {
 	return keys[found].name, true
 }
 
-// presentedKey returns the key a request carries, from Authorization: Bearer or x-api-key.
-func presentedKey(r *http.Request) string {
+// PresentedKey returns the key a request carries, from Authorization: Bearer or x-api-key.
+func PresentedKey(r *http.Request) string {
 	if a := r.Header.Get("Authorization"); len(a) > 7 && strings.EqualFold(a[:7], "bearer ") {
 		return strings.TrimSpace(a[7:])
 	}
 	return strings.TrimSpace(r.Header.Get("X-Api-Key"))
-}
-
-// Auth results, as counted in snooze_auth_requests_total.
-const (
-	authAccepted = "accepted"
-	authMissing  = "missing"
-	authUnknown  = "unknown"
-)
-
-type authCount struct{ key, result string }
-
-// checkKey decides whether r may go on. It counts the result, logs refusals (and, in log mode,
-// requests that would be refused) with the caller's address, path and user agent, never the key,
-// and answers 401 when enforcing. It reports whether the caller should carry on.
-func (c *Controller) checkKey(w http.ResponseWriter, r *http.Request, path string) bool {
-	if c.keys == nil {
-		return true
-	}
-	name, ok := c.keys.Match(presentedKey(r))
-	result := authAccepted
-	switch {
-	case ok:
-	case presentedKey(r) == "":
-		result = authMissing
-	default:
-		result = authUnknown
-	}
-	c.mu.Lock()
-	if c.authCounts == nil {
-		c.authCounts = map[authCount]int{}
-	}
-	c.authCounts[authCount{name, result}]++
-	c.mu.Unlock()
-	if ok {
-		return true
-	}
-	enforce := c.cfg.AuthMode == authEnforce
-	verb := "refused"
-	if !enforce {
-		verb = "would refuse"
-	}
-	logf("%s %s %q from %s (user agent %q): %s key", verb, r.Header.Get("X-Forwarded-Method"), path,
-		r.Header.Get("X-Forwarded-For"), r.Header.Get("User-Agent"), result)
-	if !enforce {
-		return true
-	}
-	w.Header().Set("WWW-Authenticate", `Bearer realm="snooze"`)
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusUnauthorized)
-	w.Write([]byte(`{"type":"error","error":{"type":"authentication_error","message":"missing or invalid API key"}}` + "\n"))
-	return false
 }
