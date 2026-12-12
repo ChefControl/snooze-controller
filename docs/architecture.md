@@ -16,15 +16,15 @@ rescheduled and no model is reloaded.
 
 ```mermaid
 flowchart TB
-  client(["Client<br/>(chat UI, CLI, scripts)"])
+  client(["Client"])
   subgraph on["Always-on node"]
-    traefik["Traefik entrypoint<br/>snooze-wake, then snooze-hold"]
-    ctrl["snooze-controller<br/>host network, :8090"]
+    traefik["Traefik entrypoint"]
+    ctrl["snooze-controller"]
     secret[("API-key Secret")]
   end
   subgraph off["Sleeping node"]
-    pod["Workload pod<br/>readiness gate snooze/awake"]
-    job["Suspend Job<br/>only while snoozing"]
+    pod["Workload pod"]
+    job["Suspend Job"]
   end
   client --> traefik
   traefik -->|"ForwardAuth /auth"| ctrl
@@ -55,10 +55,10 @@ Every request first goes to `/auth`, which decides at once:
 ```mermaid
 flowchart TD
   req(["Request on the entrypoint"]) --> key{"Valid API key?"}
-  key -->|no| deny["401<br/>not counted, no wake"]
+  key -->|no| deny["401<br/>no wake"]
   key -->|yes| nowake{"No-wake path,<br/>node not awake?"}
   nowake -->|yes| busy["503 at once"]
-  nowake -->|no| ok["200: record activity,<br/>wake the node if it sleeps"]
+  nowake -->|no| ok["200<br/>wake if asleep"]
 ```
 
 The no-wake paths (`SNOOZE_NO_WAKE_PATHS`: `/health`, `/healthz`, `/v1/models`) let clients poll
