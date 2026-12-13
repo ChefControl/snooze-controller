@@ -12,6 +12,10 @@
 | Pod | `readinessGates: [{conditionType: snooze/awake}]` | The controller holds the pod not-ready while the node sleeps. |
 | Pod | `snooze/probe` | URL of a 1-token generation, with the host left empty (`http://:8080/v1/chat/completions`); must answer 200 before a wake counts. |
 
+Set these with `kubectl label` and `kubectl annotate`, not through the node agent's own labels (k3s
+`node-label`, kubelet `--node-labels`). The agent re-applies those every time it starts, so after a
+resume or reboot it would overwrite `snooze/state` and `snooze/enabled` with stale values.
+
 ## Environment variables
 
 The chart sets these from `config:` in its values; `SNOOZE_NAMESPACE`, `SNOOZE_LISTEN`,
@@ -45,7 +49,7 @@ The chart sets these from `config:` in its values; `SNOOZE_NAMESPACE`, `SNOOZE_L
 | Path | Use |
 | --- | --- |
 | `/auth?node=<node>` | Traefik ForwardAuth target |
-| `/metrics` | Prometheus: snoozes, wakes, wake failures, recoveries, state per node, `snooze_auth_requests_total{key,result}` |
+| `/metrics` | Prometheus: snoozes, wakes, wake failures, recoveries, repairs, state per node, `snooze_auth_requests_total{key,result}` |
 | `/healthz` | Liveness and readiness |
 
 ## Helm values

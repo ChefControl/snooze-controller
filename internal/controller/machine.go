@@ -28,6 +28,7 @@ type Observation struct {
 	WakeWanted       bool // a request that may wake the node arrived after Since
 	JobExists        bool
 	JobCreated       time.Time
+	Marked           bool // MaintenanceInProgress=True: the controller's own sign that it suspended the node
 	ProbeOK          bool // only read when NeedsProbe is true
 }
 
@@ -41,18 +42,19 @@ type Timing struct {
 type Action int
 
 const (
-	None        Action = iota
-	StartSnooze        // awake -> snoozing
-	StartWake          // snoozing -> waking
-	ResendWake         // waking: send another packet (the loop throttles it)
-	FinishWake         // waking -> awake
-	Recover            // snoozing -> awake: the node never slept, or woke on its own
-	WakeFailed         // waking -> snoozing
-	CleanupJob         // awake with a leftover Snooze Job
+	None         Action = iota
+	StartSnooze         // awake -> snoozing
+	StartWake           // snoozing -> waking
+	ResendWake          // waking: send another packet (the loop throttles it)
+	FinishWake          // waking -> awake
+	Recover             // snoozing -> awake: the node never slept, or woke on its own
+	WakeFailed          // waking -> snoozing
+	Repair              // labelled awake and answering, but a snooze was never undone: undo it now
+	MarkSnoozing        // labelled awake but not answering, and a snooze was never undone: it is asleep
 )
 
 func (a Action) String() string {
-	return [...]string{"None", "StartSnooze", "StartWake", "ResendWake", "FinishWake", "Recover", "WakeFailed", "CleanupJob"}[a]
+	return [...]string{"None", "StartSnooze", "StartWake", "ResendWake", "FinishWake", "Recover", "WakeFailed", "Repair", "MarkSnoozing"}[a]
 }
 
 func settled(o Observation, t Timing) bool {
@@ -95,8 +97,14 @@ func Decide(o Observation, t Timing) Action {
 		}
 		return ResendWake
 	default: // awake, or a missing or unknown label
-		if o.JobExists {
-			return CleanupJob
+		// Labelled awake, yet the Snooze Job or the maintenance condition is still there. The label
+		// was changed behind the controller's back (by hand, or by an agent re-applying node labels
+		// at boot), so the snooze was never undone and the node may still be cordoned.
+		if o.JobExists || o.Marked {
+			if o.NodeAnswering {
+				return Repair
+			}
+			return MarkSnoozing
 		}
 		if !o.Enabled || !o.NodeAnswering || o.InStayAwake || o.OtherJobsRunning > 0 || !o.MetricsOK || o.OpenConns > 0 {
 			return None

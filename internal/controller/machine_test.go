@@ -27,7 +27,11 @@ func TestAwake(t *testing.T) {
 		{"stay-awake window", func(o *Observation) { o.InStayAwake = true }, None},
 		{"job running", func(o *Observation) { o.OtherJobsRunning = 1 }, None},
 		{"metrics down", func(o *Observation) { o.MetricsOK = false }, None},
-		{"leftover snooze job", func(o *Observation) { o.JobExists = true }, CleanupJob},
+		{"leftover snooze job", func(o *Observation) { o.JobExists = true }, Repair},
+		{"leftover maintenance condition", func(o *Observation) { o.Marked = true }, Repair},
+		// Labelled awake by an agent re-applying node labels at boot, before the node is Ready.
+		{"leftover snooze, not answering", func(o *Observation) { o.JobExists, o.Marked, o.NodeAnswering = true, true, false }, MarkSnoozing},
+		{"leftover snooze, switched off", func(o *Observation) { o.JobExists, o.Marked, o.Enabled = true, true, false }, Repair},
 		{"no label yet", func(o *Observation) { o.State = "" }, StartSnooze},
 	}
 	for _, c := range cases {

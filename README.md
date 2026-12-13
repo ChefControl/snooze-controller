@@ -36,7 +36,7 @@ sleeping node with Wake-on-LAN enabled.
 ```bash
 kubectl create namespace snooze-system
 kubectl -n snooze-system create secret generic snooze-api-keys --from-file=webui=./webui.key
-helm install snooze-controller oci://ghcr.io/chefcontrol/charts/snooze-controller --version 0.3.0 \
+helm install snooze-controller oci://ghcr.io/chefcontrol/charts/snooze-controller --version 0.3.1 \
   -n snooze-system --set traefik.wake.node=gpu-node --set auth.existingSecret=snooze-api-keys
 kubectl label node gpu-node snooze/enabled=true
 kubectl annotate node gpu-node snooze/mac=aa:bb:cc:dd:ee:ff

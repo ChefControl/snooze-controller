@@ -69,6 +69,7 @@ func (c *Controller) ServeMetrics(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, "# TYPE snooze_wakes_total counter\nsnooze_wakes_total %d\n", c.wakes)
 	fmt.Fprintf(w, "# TYPE snooze_wake_failures_total counter\nsnooze_wake_failures_total %d\n", c.wakeFailures)
 	fmt.Fprintf(w, "# TYPE snooze_recoveries_total counter\nsnooze_recoveries_total %d\n", c.recoveries)
+	fmt.Fprintf(w, "# TYPE snooze_repairs_total counter\nsnooze_repairs_total %d\n", c.repairs)
 	if c.keys != nil {
 		fmt.Fprintf(w, "# TYPE snooze_auth_requests_total counter\n")
 		for k, n := range c.authCounts {

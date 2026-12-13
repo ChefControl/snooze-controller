@@ -143,6 +143,12 @@ stateDiagram-v2
 
 Every state has a way back to awake, and a missing or unknown label counts as awake.
 
+The controller also checks that `awake` is true. If the label says `awake` while the Snooze Job or
+the `MaintenanceInProgress` condition is still there, something changed the label behind its back,
+for example a node agent re-applying labels at boot. A node that answers is then repaired with the
+same steps as a wake (event `SnoozeRepaired`). One that doesn't is set back to `snoozing`, so a
+request wakes it (event `SnoozeStateMismatch`).
+
 ## API keys
 
 With `auth.existingSecret` set in the chart (`SNOOZE_KEYS_DIR` for the binary), the key check comes

@@ -41,8 +41,8 @@ type Controller struct {
 	kick chan struct{}
 	keys *access.KeyStore // nil: no API keys are checked
 
-	snoozes, wakes, wakeFailures, recoveries int
-	authCounts                               map[authCount]int
+	snoozes, wakes, wakeFailures, recoveries, repairs int
+	authCounts                                        map[authCount]int
 }
 
 func (c *Controller) memFor(node string) *nodeMem {
@@ -132,6 +132,7 @@ func (c *Controller) reconcile(ctx context.Context, n *corev1.Node, open int, me
 		LastActivity:     m.LastActivity,
 		WakeWanted:       !m.WakeAt.IsZero() && m.WakeAt.After(since),
 		JobExists:        job != nil,
+		Marked:           maintenanceOn(n),
 	}
 	c.mu.Unlock()
 	if job != nil {
@@ -159,8 +160,26 @@ func (c *Controller) reconcile(ctx context.Context, n *corev1.Node, open int, me
 			}
 		}
 		return nil
-	case CleanupJob:
-		return c.kube.DeleteJob(ctx, n.Name)
+	case Repair:
+		// The same steps as a wake, so the node is uncordoned and its pods are ready again.
+		if err := c.finishWake(ctx, n, pods, now); err != nil {
+			return err
+		}
+		c.mu.Lock()
+		c.repairs++
+		c.mu.Unlock()
+		c.kube.Event(ctx, n, corev1.EventTypeWarning, "SnoozeRepaired",
+			"Labelled awake while a snooze was still in place (Job or MaintenanceInProgress); undid the snooze")
+		return nil
+	case MarkSnoozing:
+		// Hand it back to the state machine: a request wakes it, and it recovers once it answers.
+		if err := c.kube.SetState(ctx, n.Name, Snoozing, now); err != nil {
+			return err
+		}
+		c.setMem(n.Name, Snoozing)
+		c.kube.Event(ctx, n, corev1.EventTypeWarning, "SnoozeStateMismatch",
+			"Labelled awake, but not answering and its snooze was never undone; treating it as snoozing")
+		return nil
 	case StartSnooze:
 		return c.startSnooze(ctx, n, pods, now)
 	case StartWake:
@@ -205,6 +224,16 @@ func (c *Controller) reconcile(ctx context.Context, n *corev1.Node, open int, me
 		return nil
 	}
 	return nil
+}
+
+// maintenanceOn: the MaintenanceInProgress condition the controller sets while a node sleeps.
+func maintenanceOn(n *corev1.Node) bool {
+	for _, c := range n.Status.Conditions {
+		if string(c.Type) == condMaint && c.Status == corev1.ConditionTrue {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Controller) setMem(node string, s State) {

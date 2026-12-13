@@ -7,7 +7,7 @@ network, one replica), RBAC, ConfigMap, Service and the two Traefik Middlewares.
 # API keys: one entry per client, created by you, never in values
 kubectl -n snooze-system create secret generic snooze-api-keys --from-file=webui=./webui.key
 
-helm install snooze-controller oci://ghcr.io/chefcontrol/charts/snooze-controller --version 0.3.0 \
+helm install snooze-controller oci://ghcr.io/chefcontrol/charts/snooze-controller --version 0.3.1 \
   -n snooze-system \
   --set traefik.wake.node=gpu-node \
   --set auth.existingSecret=snooze-api-keys \
