@@ -17,10 +17,12 @@ This is a proposal, and nothing here is built yet. For how snooze works today, s
 
 ## The whole picture
 
+<p>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="img/overview-dark.svg">
-  <img src="img/overview-light.svg" alt="Traffic, jobs, busy pods and manual requests lead to wake requests. The controller reads those and the wake policies, and marks machines as waking. A relay at each site sends the wake signal." width="880">
+  <img src="img/overview-light.svg" alt="Traffic, jobs, busy pods and manual requests lead to wake requests. The controller reads those and the wake policies, and marks machines as waking. A relay at each site sends the wake signal." width="100%">
 </picture>
+</p>
 
 ## The two objects
 
@@ -87,10 +89,12 @@ On every pass, the controller checks that each request's reason is still true an
 
 All traffic to a managed service passes through the activator, whether the machine is asleep or awake. That's how it can hold connections, and also know when a service has gone quiet.
 
+<p>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="img/activator-dark.svg">
-  <img src="img/activator-light.svg" alt="Callers connect to the activator, which passes traffic to the pod or holds it while the machine is asleep. It tells the controller whether the service is in use." width="880">
+  <img src="img/activator-light.svg" alt="Callers connect to the activator, which passes traffic to the pod or holds it while the machine is asleep. It tells the controller whether the service is in use." width="100%">
 </picture>
+</p>
 
 | Machine | The activator | Wake request |
 |---|---|---|
@@ -127,10 +131,12 @@ For now, each managed service lives on one machine. If a service ran on several,
 
 Some apps answer a request at once and keep working in the background. From outside they look idle.
 
+<p>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="img/busy-probe-dark.svg">
-  <img src="img/busy-probe-light.svg" alt="Without a busy probe, the machine sleeps while the app is still working. With one, it stays awake until the work is done." width="880">
+  <img src="img/busy-probe-light.svg" alt="Without a busy probe, the machine sleeps while the app is still working. With one, it stays awake until the work is done." width="100%">
 </picture>
+</p>
 
 The probe works like Kubernetes' own health probes. The app offers a small address, and the controller asks it every 30 seconds while the machine is awake.
 
@@ -149,10 +155,12 @@ A probe only keeps a machine awake. It never wakes one, because a sleeping app c
 
 Someone uploads a video while the GPU node is asleep. Encoding takes 45 minutes in the background.
 
+<p>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="img/timeline-dark.svg">
-  <img src="img/timeline-light.svg" alt="A traffic request lasts from 14:00 to 14:21 and a busy request from 14:01 to 14:46. The machine sleeps at about 14:47." width="880">
+  <img src="img/timeline-light.svg" alt="A traffic request lasts from 14:00 to 14:21 and a busy request from 14:01 to 14:46. The machine sleeps at about 14:47." width="100%">
 </picture>
+</p>
 
 | Time | Who | What happens |
 |---|---|---|
@@ -170,10 +178,12 @@ Someone uploads a video while the GPU node is asleep. Encoding takes 45 minutes 
 
 The controller never sends a wake signal, not even to a machine on its own network. It writes down that a machine should wake, and that network's relay acts on it. Every network works the same way.
 
+<p>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="img/relay-dark.svg">
-  <img src="img/relay-light.svg" alt="The controller marks a machine as waking. The relay sees the mark and sends wake signals every 5 seconds until the machine reports ready." width="880">
+  <img src="img/relay-light.svg" alt="The controller marks a machine as waking. The relay sees the mark and sends wake signals every 5 seconds until the machine reports ready." width="100%">
 </picture>
+</p>
 
 ### How a relay knows its machines
 
@@ -219,20 +229,24 @@ Relays only wake. Suspending stays with the controller, because it runs on the m
 
 Work must never be frozen because it arrived at the last second. The controller always follows this order:
 
+<p>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="img/sleep-dark.svg">
-  <img src="img/sleep-light.svg" alt="Wait for a minute without requests, block new work, ask again, then suspend. If something turned up, undo the block and stay awake." width="880">
+  <img src="img/sleep-light.svg" alt="Wait for a minute without requests, block new work, ask again, then suspend. If something turned up, undo the block and stay awake." width="100%">
 </picture>
+</p>
 
 > [!IMPORTANT]
 > **A machine only sleeps if it can be woken again.** It needs a zone, a known MAC address and a live relay in its zone. If one is missing, it stays awake and you get a warning.
 
 ## The states
 
+<p>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="img/states-dark.svg">
-  <img src="img/states-light.svg" alt="The three states, awake, snoozing and waking, and what moves a machine between them." width="880">
+  <img src="img/states-light.svg" alt="The three states, awake, snoozing and waking, and what moves a machine between them." width="100%">
 </picture>
+</p>
 
 "Silent" means powered off, crashed or unplugged.
 
