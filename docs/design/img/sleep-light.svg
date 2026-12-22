@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 164" width="880" height="164" role="img" aria-label="Before sleeping, the controller waits for a minute without requests, blocks new work and asks again. If something turned up it undoes the block and stays awake. Otherwise it suspends the machine.">
+<title>Before sleeping, the controller waits for a minute without requests, blocks new work and asks again. If something turned up it undoes the block and stays awake. Otherwise it suspends the machine.</title>
+<style>text{font:600 16px system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;fill:#1a2420;text-anchor:middle}
+.s{font-weight:400;font-size:14px;fill:#53625b} .l{text-anchor:start} .r{text-anchor:end}
+.n{fill:#ffffff;stroke:#bccac3} .g{fill:#daf0e5;stroke:#2b7d5b} .z{fill:#fbeccb;stroke:#94650f} .b{fill:#fbe2dc;stroke:#b3412f}
+.p{fill:none;stroke:#bccac3} .d{fill:none;stroke:#bccac3;stroke-dasharray:6 5} .t{stroke:#bccac3;fill:none}
+.a{fill:none;stroke:#53625b;stroke-width:1.6;marker-end:url(#m)} .q{fill:#f5f9f7}</style>
+<defs><marker id="m" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M1 1L9 5L1 9" fill="none" stroke="#53625b" stroke-width="1.5"/></marker></defs>
+<rect class="q" width="880" height="164" rx="12"/>
+<rect class="n" x="20" y="28" width="192" height="66" rx="8"/><text x="116.0" y="57.0">1. Wait</text><text class="s" x="116.0" y="77.0">no requests for 1 minute</text>
+<path class="a" d="M212 61H234"/>
+<rect class="n" x="236" y="28" width="192" height="66" rx="8"/><text x="332.0" y="57.0">2. Block</text><text class="s" x="332.0" y="77.0">hold new connections</text>
+<path class="a" d="M428 61H450"/>
+<rect class="n" x="452" y="28" width="192" height="66" rx="8"/><text x="548.0" y="57.0">3. Ask again</text><text class="s" x="548.0" y="77.0">probes and requests</text>
+<path class="a" d="M644 61H666"/>
+<rect class="z" x="668" y="28" width="192" height="66" rx="8"/><text x="764.0" y="57.0">4. Suspend</text><text class="s" x="764.0" y="77.0">if nothing turned up</text>
+<path class="a" d="M548 94V126H116V96"/>
+<text class="s" x="332" y="146">something turned up: undo the block and stay awake</text>
+
+</svg>

@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 550" width="880" height="550" role="img" aria-label="Traffic, jobs, busy pods and manual requests lead to wake requests. The controller reads those and the wake policies, and marks machines as waking. A relay at each site sends the wake signal.">
+<title>Traffic, jobs, busy pods and manual requests lead to wake requests. The controller reads those and the wake policies, and marks machines as waking. A relay at each site sends the wake signal.</title>
+<style>text{font:600 16px system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;fill:#e6ebe8;text-anchor:middle}
+.s{font-weight:400;font-size:14px;fill:#a3b0ab} .l{text-anchor:start} .r{text-anchor:end}
+.n{fill:#1c2320;stroke:#3d4c45} .g{fill:#1d3a2e;stroke:#7fcfae} .z{fill:#3a2f1a;stroke:#e8c07a} .b{fill:#43241f;stroke:#e59482}
+.p{fill:none;stroke:#3d4c45} .d{fill:none;stroke:#3d4c45;stroke-dasharray:6 5} .t{stroke:#3d4c45;fill:none}
+.a{fill:none;stroke:#a3b0ab;stroke-width:1.6;marker-end:url(#m)} .q{fill:#141917}</style>
+<defs><marker id="m" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M1 1L9 5L1 9" fill="none" stroke="#a3b0ab" stroke-width="1.5"/></marker></defs>
+<rect class="q" width="880" height="550" rx="12"/>
+<rect class="p" x="16" y="16" width="848" height="344" rx="10"/><text class="l" x="36" y="44">Always-on node</text>
+<rect class="n" x="36" y="60" width="190" height="64" rx="8"/><text x="131.0" y="88.0">Traffic</text><text class="s" x="131.0" y="108.0">to a service</text>
+<rect class="n" x="242" y="60" width="190" height="64" rx="8"/><text x="337.0" y="88.0">Jobs</text><text class="s" x="337.0" y="108.0">that name a machine</text>
+<rect class="n" x="448" y="60" width="190" height="64" rx="8"/><text x="543.0" y="88.0">Busy pods</text><text class="s" x="543.0" y="108.0">by their probe</text>
+<rect class="n" x="654" y="60" width="190" height="64" rx="8"/><text x="749.0" y="88.0">Manual</text><text class="s" x="749.0" y="108.0">created by you</text>
+<path class="a" d="M131 124V154H400V176"/>
+<path class="a" d="M337 124V139H480V176"/>
+<path class="a" d="M543 124V176"/>
+<path class="a" d="M749 124V176"/>
+<rect class="n" x="36" y="178" width="270" height="64" rx="8"/><text x="171.0" y="206.0">Wake policies</text><text class="s" x="171.0" y="226.0">you write these</text>
+<rect class="g" x="350" y="178" width="494" height="64" rx="8"/><text x="597.0" y="206.0">Wake requests</text><text class="s" x="597.0" y="226.0">one for each reason</text>
+<path class="a" d="M270 242V280"/>
+<path class="a" d="M500 242V280"/>
+<rect class="g" x="220" y="282" width="440" height="60" rx="8"/><text x="440.0" y="308.0">Snooze controller</text><text class="s" x="440.0" y="328.0">decides, but never sends wake signals</text>
+<rect class="d" x="16" y="408" width="416" height="126" rx="10"/><rect class="d" x="448" y="408" width="416" height="126" rx="10"/><text class="s l" x="36" y="434">Site A</text>
+<text class="s l" x="468" y="434">Site B</text>
+<path class="a" d="M280 342V386H121V448"/>
+<path class="a" d="M553 342V448"/>
+<text class="s" x="418" y="389">marks a machine as waking</text>
+<rect class="g" x="36" y="450" width="170" height="64" rx="8"/><text x="121.0" y="478.0">Wake relay</text><text class="s" x="121.0" y="498.0">on an always-on node</text>
+<rect class="z" x="246" y="450" width="166" height="64" rx="8"/><text x="329.0" y="478.0">GPU node</text><text class="s" x="329.0" y="498.0">pods stay in memory</text>
+<rect class="g" x="468" y="450" width="170" height="64" rx="8"/><text x="553.0" y="478.0">Wake relay</text><text class="s" x="553.0" y="498.0">on a small device</text>
+<rect class="z" x="678" y="450" width="166" height="64" rx="8"/><text x="761.0" y="478.0">Another machine</text><text class="s" x="761.0" y="498.0">sleeps until needed</text>
+<path class="a" d="M206 482H244"/>
+<path class="a" d="M638 482H676"/>
+
+</svg>

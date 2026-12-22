@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 392" width="880" height="392" role="img" aria-label="The controller marks a machine as waking. The relay sees the mark and sends wake signals every 5 seconds until the machine reports ready. The controller then marks it as awake.">
+<title>The controller marks a machine as waking. The relay sees the mark and sends wake signals every 5 seconds until the machine reports ready. The controller then marks it as awake.</title>
+<style>text{font:600 16px system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;fill:#e6ebe8;text-anchor:middle}
+.s{font-weight:400;font-size:14px;fill:#a3b0ab} .l{text-anchor:start} .r{text-anchor:end}
+.n{fill:#1c2320;stroke:#3d4c45} .g{fill:#1d3a2e;stroke:#7fcfae} .z{fill:#3a2f1a;stroke:#e8c07a} .b{fill:#43241f;stroke:#e59482}
+.p{fill:none;stroke:#3d4c45} .d{fill:none;stroke:#3d4c45;stroke-dasharray:6 5} .t{stroke:#3d4c45;fill:none}
+.a{fill:none;stroke:#a3b0ab;stroke-width:1.6;marker-end:url(#m)} .q{fill:#141917}</style>
+<defs><marker id="m" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M1 1L9 5L1 9" fill="none" stroke="#a3b0ab" stroke-width="1.5"/></marker></defs>
+<rect class="q" width="880" height="392" rx="12"/>
+<path class="t" d="M110 66V372"/><rect class="g" x="30" y="22" width="160" height="44" rx="8"/><text x="110.0" y="50.0">Controller</text>
+<path class="t" d="M330 66V372"/><rect class="n" x="250" y="22" width="160" height="44" rx="8"/><text x="330.0" y="50.0">Cluster</text>
+<path class="t" d="M550 66V372"/><rect class="g" x="470" y="22" width="160" height="44" rx="8"/><text x="550.0" y="50.0">Relay</text>
+<path class="t" d="M770 66V372"/><rect class="z" x="690" y="22" width="160" height="44" rx="8"/><text x="770.0" y="50.0">Machine</text>
+<path class="a" d="M112 112H327"/>
+<rect class="q" x="135.0" y="87" width="170" height="19"/><text class="s" x="220.0" y="102">marks it as waking</text>
+<path class="a" d="M332 152H547"/>
+<rect class="q" x="355.0" y="127" width="170" height="19"/><text class="s" x="440.0" y="142">sees the mark</text>
+<path class="a" d="M552 192H767"/>
+<rect class="q" x="575.0" y="167" width="170" height="19"/><text class="s" x="660.0" y="182">wake signal</text>
+<path class="a" d="M552 216H767"/>
+<text class="s" x="660" y="237">every 5 seconds</text>
+<path class="a" d="M768 274H333"/>
+<rect class="q" x="600" y="249" width="120" height="19"/><text class="s" x="660" y="264">reports ready</text>
+<path class="a" d="M332 314H547"/>
+<rect class="q" x="355.0" y="289" width="170" height="19"/><text class="s" x="440.0" y="304">stops sending</text>
+<path class="a" d="M112 354H327"/>
+<rect class="q" x="135.0" y="329" width="170" height="19"/><text class="s" x="220.0" y="344">marks it as awake</text>
+
+</svg>

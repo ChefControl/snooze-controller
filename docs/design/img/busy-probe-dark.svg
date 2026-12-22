@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 220" width="880" height="220" role="img" aria-label="Without a busy probe, the machine sleeps while the app is still working in the background. With one, it stays awake until the work is done.">
+<title>Without a busy probe, the machine sleeps while the app is still working in the background. With one, it stays awake until the work is done.</title>
+<style>text{font:600 16px system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;fill:#e6ebe8;text-anchor:middle}
+.s{font-weight:400;font-size:14px;fill:#a3b0ab} .l{text-anchor:start} .r{text-anchor:end}
+.n{fill:#1c2320;stroke:#3d4c45} .g{fill:#1d3a2e;stroke:#7fcfae} .z{fill:#3a2f1a;stroke:#e8c07a} .b{fill:#43241f;stroke:#e59482}
+.p{fill:none;stroke:#3d4c45} .d{fill:none;stroke:#3d4c45;stroke-dasharray:6 5} .t{stroke:#3d4c45;fill:none}
+.a{fill:none;stroke:#a3b0ab;stroke-width:1.6;marker-end:url(#m)} .q{fill:#141917}</style>
+<defs><marker id="m" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M1 1L9 5L1 9" fill="none" stroke="#a3b0ab" stroke-width="1.5"/></marker></defs>
+<rect class="q" width="880" height="220" rx="12"/>
+<text class="l" x="24" y="51">The app</text>
+<rect class="g" x="230" y="28" width="80" height="36" rx="6"/><text class="s" x="270.0" y="51.0">reply</text>
+
+<rect class="g" x="314" y="28" width="350" height="36" rx="6"/><text class="s" x="489.0" y="51.0">background work</text>
+
+<text class="l" x="24" y="117">Machine, no probe</text>
+<rect class="g" x="230" y="94" width="270" height="36" rx="6"/><text class="s" x="365.0" y="117.0">awake for the quiet time</text>
+
+<rect class="b" x="500" y="94" width="356" height="36" rx="6"/><text class="s" x="678.0" y="117.0">asleep, work frozen</text>
+
+<text class="l" x="24" y="183">Machine with probe</text>
+<rect class="g" x="230" y="160" width="434" height="36" rx="6"/><text class="s" x="447.0" y="183.0">awake until the work is done</text>
+
+<rect class="d" x="664" y="160" width="192" height="36" rx="6"/><text class="s" x="760.0" y="183.0">asleep</text>
+
+
+</svg>

@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 256" width="880" height="256" role="img" aria-label="Callers connect to the activator, which passes traffic to the pod or holds it while the machine is asleep. It tells the controller whether the service is in use.">
+<title>Callers connect to the activator, which passes traffic to the pod or holds it while the machine is asleep. It tells the controller whether the service is in use.</title>
+<style>text{font:600 16px system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;fill:#1a2420;text-anchor:middle}
+.s{font-weight:400;font-size:14px;fill:#53625b} .l{text-anchor:start} .r{text-anchor:end}
+.n{fill:#ffffff;stroke:#bccac3} .g{fill:#daf0e5;stroke:#2b7d5b} .z{fill:#fbeccb;stroke:#94650f} .b{fill:#fbe2dc;stroke:#b3412f}
+.p{fill:none;stroke:#bccac3} .d{fill:none;stroke:#bccac3;stroke-dasharray:6 5} .t{stroke:#bccac3;fill:none}
+.a{fill:none;stroke:#53625b;stroke-width:1.6;marker-end:url(#m)} .q{fill:#f5f9f7}</style>
+<defs><marker id="m" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M1 1L9 5L1 9" fill="none" stroke="#53625b" stroke-width="1.5"/></marker></defs>
+<rect class="q" width="880" height="256" rx="12"/>
+<rect class="n" x="24" y="28" width="200" height="64" rx="8"/><text x="124.0" y="56.0">Caller</text><text class="s" x="124.0" y="76.0">app or browser</text>
+<rect class="g" x="340" y="28" width="200" height="64" rx="8"/><text x="440.0" y="56.0">Activator</text><text class="s" x="440.0" y="76.0">always in the path</text>
+<rect class="z" x="656" y="28" width="200" height="64" rx="8"/><text x="756.0" y="56.0">Pod</text><text class="s" x="756.0" y="76.0">machine asleep or awake</text>
+<path class="a" d="M224 60H338"/>
+<text class="s" x="281" y="48">connects</text>
+<path class="a" d="M540 60H654"/>
+<text class="s" x="597" y="48">passes on</text>
+<text class="s" x="597" y="82">or holds</text>
+<path class="a" d="M440 92V166"/>
+<text class="s l" x="454" y="124">&quot;in use&quot; or</text>
+<text class="s l" x="454" y="143">&quot;quiet since 14:10&quot;</text>
+<rect class="g" x="290" y="168" width="300" height="64" rx="8"/><text x="440.0" y="196.0">Snooze controller</text><text class="s" x="440.0" y="216.0">keeps or ends the wake request</text>
+
+</svg>
