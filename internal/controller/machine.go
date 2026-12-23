@@ -32,6 +32,8 @@ type Observation struct {
 	RetryAt    time.Time     // after a failed wake, when to try again; zero: at once
 	CannotWake string        // why it can't be woken right now; empty if it can
 	NoRelay    bool          // that reason is a missing relay, which can come back by itself
+	Blocked    bool          // new work is held off while the controller makes sure nothing needs it
+	BlockedFor time.Duration
 	JobExists  bool
 	JobCreated time.Time
 	Marked     bool // MaintenanceInProgress=True: the controller's own sign that it suspended the machine
@@ -40,6 +42,7 @@ type Observation struct {
 // Timing holds the controller settings that drive transitions.
 type Timing struct {
 	Grace    time.Duration // a machine sleeps after this long without a wake request
+	Block    time.Duration // new work is held off for at least this long before the last checks
 	Settle   time.Duration // a wake counts only this long after the Snooze Job was created
 	Deadline time.Duration // waking gives up after this
 	Recovery time.Duration // a snoozing machine still answering this long after its Job was created is awake
@@ -50,6 +53,8 @@ type Action int
 
 const (
 	None         Action = iota
+	Block               // hold off new work, before asking one last time whether anything needs it
+	Unblock             // something turned up, or it could not be woken again: stay awake
 	StartSnooze         // awake -> snoozing
 	StartWake           // snoozing -> waking
 	FinishWake          // waking -> awake
@@ -60,7 +65,7 @@ const (
 )
 
 func (a Action) String() string {
-	return [...]string{"None", "StartSnooze", "StartWake", "FinishWake", "Recover", "WakeFailed", "Repair", "MarkSnoozing"}[a]
+	return [...]string{"None", "Block", "Unblock", "StartSnooze", "StartWake", "FinishWake", "Recover", "WakeFailed", "Repair", "MarkSnoozing"}[a]
 }
 
 // Decide is the whole state machine: a machine is awake while at least one wake request names it.
@@ -104,10 +109,16 @@ func Decide(o Observation, t Timing) Action {
 			return None
 		}
 		// A machine that can't be woken again never sleeps.
-		if !o.Enabled || o.Requested || o.Occupied || o.CannotWake != "" || o.QuietFor < t.Grace {
-			return None
+		free := o.Enabled && !o.Requested && !o.Occupied && o.CannotWake == ""
+		switch {
+		case o.Blocked && !free:
+			return Unblock
+		case o.Blocked && o.BlockedFor >= t.Block:
+			return StartSnooze // everything was asked again since the block, and nothing turned up
+		case !o.Blocked && free && o.QuietFor >= t.Grace:
+			return Block
 		}
-		return StartSnooze
+		return None
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
@@ -18,7 +19,10 @@ const (
 	Version = "v1alpha1"
 )
 
-var WakeRequests = schema.GroupVersionResource{Group: Group, Version: Version, Resource: "wakerequests"}
+var (
+	WakeRequests = schema.GroupVersionResource{Group: Group, Version: Version, Resource: "wakerequests"}
+	WakePolicies = schema.GroupVersionResource{Group: Group, Version: Version, Resource: "wakepolicies"}
+)
 
 // WakeRequest keeps one machine awake for one reason. A machine is awake while at least one names it.
 type WakeRequest struct {
@@ -67,6 +71,33 @@ type WakeRequestStatus struct {
 	Phase      Phase        `json:"phase,omitempty"`
 	Message    string       `json:"message,omitempty"`
 	LastActive *metav1.Time `json:"lastActive,omitempty"`
+}
+
+// WakePolicy says how to treat a set of pods. It never keeps a machine awake by itself.
+type WakePolicy struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata"`
+	Spec              WakePolicySpec `json:"spec"`
+}
+
+// The defaults (quietTime 20m, interval 30s) are in the CRD, so every stored policy has them.
+type WakePolicySpec struct {
+	Selector    map[string]string `json:"selector"`
+	Service     string            `json:"service,omitempty"`
+	QuietTime   metav1.Duration   `json:"quietTime"`
+	IgnorePaths []string          `json:"ignorePaths,omitempty"`
+	BusyProbe   *BusyProbe        `json:"busyProbe,omitempty"`
+}
+
+type BusyProbe struct {
+	Path     string          `json:"path"`
+	Port     int             `json:"port"`
+	Interval metav1.Duration `json:"interval"`
+}
+
+// Covers: the policy applies to a pod with these labels in this namespace.
+func (p *WakePolicy) Covers(namespace string, l map[string]string) bool {
+	return p.Namespace == namespace && len(p.Spec.Selector) > 0 && labels.SelectorFromSet(p.Spec.Selector).Matches(labels.Set(l))
 }
 
 // ActiveAt is when the reason was last seen to be true. A new request counts from its creation.

@@ -31,27 +31,45 @@ const ownJobLabel = "snooze-job"
 
 func jobName(node string) string { return "snooze-" + node }
 
-func (k *Kube) patchNodeMeta(ctx context.Context, node string, labels, annos map[string]string) error {
+// patchNode merges labels, annotations and, if set, the cordon in one step. A nil value removes a key.
+func (k *Kube) patchNode(ctx context.Context, node string, labels, annos map[string]any, cordon *bool) error {
 	meta := map[string]any{"annotations": annos}
 	if labels != nil { // a null here would remove every label
 		meta["labels"] = labels
 	}
-	body, _ := json.Marshal(map[string]any{"metadata": meta})
-	_, err := k.c.CoreV1().Nodes().Patch(ctx, node, types.MergePatchType, body, metav1.PatchOptions{})
+	patch := map[string]any{"metadata": meta}
+	if cordon != nil {
+		patch["spec"] = map[string]any{"unschedulable": *cordon}
+	}
+	body, err := json.Marshal(patch)
+	if err != nil {
+		return err
+	}
+	_, err = k.c.CoreV1().Nodes().Patch(ctx, node, types.MergePatchType, body, metav1.PatchOptions{})
 	return err
 }
 
 // SetState writes the state, when it started and how many wakes in a row have failed, together.
 func (k *Kube) SetState(ctx context.Context, node string, s State, now time.Time, failures int) error {
-	return k.patchNodeMeta(ctx, node, map[string]string{api.LabelState: string(s)}, map[string]string{
+	return k.patchNode(ctx, node, map[string]any{api.LabelState: string(s)}, map[string]any{
 		api.AnnoSince: now.UTC().Format(time.RFC3339Nano),
-		annoFailures:  strconv.Itoa(failures)})
+		annoFailures:  strconv.Itoa(failures)}, nil)
 }
 
-func (k *Kube) Cordon(ctx context.Context, node string, on bool) error {
-	body, _ := json.Marshal(map[string]any{"spec": map[string]any{"unschedulable": on}})
-	_, err := k.c.CoreV1().Nodes().Patch(ctx, node, types.StrategicMergePatchType, body, metav1.PatchOptions{})
-	return err
+// Block keeps new work off a machine: the scheduler stops placing pods on it, and the activator holds
+// new connections. It remembers a cordon that was already there, so that waking doesn't lift it.
+func (k *Kube) Block(ctx context.Context, n *corev1.Node, now time.Time) error {
+	yes := true
+	annos := map[string]any{api.AnnoBlocked: now.UTC().Format(time.RFC3339Nano), annoKeepCordon: nil}
+	if n.Spec.Unschedulable {
+		annos[annoKeepCordon] = "true"
+	}
+	return k.patchNode(ctx, n.Name, nil, annos, &yes)
+}
+
+func (k *Kube) Unblock(ctx context.Context, n *corev1.Node) error {
+	cordon := n.Annotations[annoKeepCordon] == "true"
+	return k.patchNode(ctx, n.Name, nil, map[string]any{api.AnnoBlocked: nil, annoKeepCordon: nil}, &cordon)
 }
 
 func (k *Kube) SetMaintenance(ctx context.Context, node string, on bool, now time.Time) error {
@@ -171,9 +189,10 @@ func (k *Kube) ownJob(name, node string, spec corev1.PodSpec) *batchv1.Job {
 // evicted and replaced while the node sleeps. It ignores inhibitors, and so logins: only a wake
 // request keeps a machine awake.
 func (k *Kube) suspendJob(node string) *batchv1.Job {
-	zero, yes := int32(0), true
+	zero, yes, limit, noGrace := int32(0), true, int64(40), int64(0)
 	j := k.ownJob(jobName(node), node, corev1.PodSpec{
-		HostPID: true,
+		HostPID:                       true,
+		TerminationGracePeriodSeconds: &noGrace,
 		Containers: []corev1.Container{{
 			Name:            "suspend",
 			Image:           k.cfg.JobImage,
@@ -182,7 +201,9 @@ func (k *Kube) suspendJob(node string) *batchv1.Job {
 			SecurityContext: &corev1.SecurityContext{Privileged: &yes},
 		}},
 	})
-	j.Spec.BackoffLimit = &zero
+	// Too late is worse than not at all: after the settle time (45 s) a wake may count, so it must not
+	// suspend the machine any more. A slow image pull only means that the machine is found running.
+	j.Spec.BackoffLimit, j.Spec.ActiveDeadlineSeconds = &zero, &limit
 	return j
 }
 

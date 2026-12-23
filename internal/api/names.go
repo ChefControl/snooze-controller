@@ -8,6 +8,7 @@ const (
 	LabelZone    = "topology.kubernetes.io/zone"
 
 	AnnoSince    = "snooze/since"     // when the machine entered its state
+	AnnoBlocked  = "snooze/blocked"   // set while the controller makes sure that nothing needs the machine
 	AnnoMAC      = "snooze/mac"       // set by hand; wins over the found one
 	AnnoFoundMAC = "snooze/found-mac" // written by the controller after a lookup
 

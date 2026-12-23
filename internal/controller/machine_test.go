@@ -5,13 +5,15 @@ import (
 	"time"
 )
 
-var tm = Timing{Grace: time.Minute, Settle: 45 * time.Second, Deadline: 3 * time.Minute, Recovery: 2 * time.Minute, Offline: time.Minute}
+var tm = Timing{Grace: time.Minute, Block: 2 * time.Second, Settle: 45 * time.Second, Deadline: 3 * time.Minute, Recovery: 2 * time.Minute, Offline: time.Minute}
 var t0 = time.Date(2026, 12, 12, 3, 0, 0, 0, time.UTC)
 
 func ago(d time.Duration) time.Time { return t0.Add(-d) }
 
 func TestDecide(t *testing.T) {
 	awake := Observation{Now: t0, State: Awake, Enabled: true, Answering: true, LastSeen: ago(time.Second), QuietFor: time.Minute}
+	blocked := awake
+	blocked.Blocked, blocked.BlockedFor = true, 5*time.Second
 	asleep := Observation{Now: t0, State: Snoozing, Since: ago(10 * time.Minute), Enabled: true, JobExists: true, JobCreated: ago(10 * time.Minute)}
 	waking := Observation{Now: t0, State: Waking, Since: ago(20 * time.Second), Requested: true, JobExists: true, JobCreated: ago(10 * time.Minute)}
 	for _, c := range []struct {
@@ -20,13 +22,19 @@ func TestDecide(t *testing.T) {
 		mod  func(*Observation)
 		want Action
 	}{
-		{"nothing needs it", awake, func(o *Observation) {}, StartSnooze},
-		{"no label yet", awake, func(o *Observation) { o.State = "" }, StartSnooze},
+		{"nothing needs it", awake, func(o *Observation) {}, Block},
+		{"no label yet", awake, func(o *Observation) { o.State = "" }, Block},
 		{"requested", awake, func(o *Observation) { o.Requested = true }, None},
 		{"quiet for less than the grace time", awake, func(o *Observation) { o.QuietFor = 59 * time.Second }, None},
 		{"switched off", awake, func(o *Observation) { o.Enabled = false }, None},
 		{"could not be woken again", awake, func(o *Observation) { o.CannotWake = "no relay" }, None},
 		{"a MAC lookup is running", awake, func(o *Observation) { o.Occupied = true }, None},
+		{"blocked, still settling", blocked, func(o *Observation) { o.BlockedFor = time.Second }, None},
+		{"blocked, and still nothing needs it", blocked, func(o *Observation) {}, StartSnooze},
+		{"blocked, but a request turned up", blocked, func(o *Observation) { o.Requested = true }, Unblock},
+		{"blocked, but its relay died", blocked, func(o *Observation) { o.CannotWake = "no relay" }, Unblock},
+		{"blocked, but switched off", blocked, func(o *Observation) { o.Enabled = false }, Unblock},
+		{"blocked, then silent", blocked, func(o *Observation) { o.Answering = false }, None},
 		{"silent briefly (reboot)", awake, func(o *Observation) { o.Answering, o.SilentFor = false, 59*time.Second }, None},
 		{"silent too long (powered off, Windows)", awake, func(o *Observation) { o.Answering, o.SilentFor = false, time.Minute }, MarkSnoozing},
 		{"powered off while switched off", awake, func(o *Observation) { o.Enabled, o.Answering, o.SilentFor = false, false, time.Minute }, MarkSnoozing},

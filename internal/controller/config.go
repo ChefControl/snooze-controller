@@ -11,6 +11,7 @@ import (
 const (
 	annoAfter      = "snooze/after"
 	annoFailures   = "snooze/wake-failures"
+	annoKeepCordon = "snooze/keep-cordon" // it was cordoned before snooze blocked it
 	annoProbe      = "snooze/probe"
 	gateAwake      = "snooze/awake"
 	condMaint      = "MaintenanceInProgress"
@@ -43,6 +44,7 @@ func LoadConfig() Config {
 		NoWakePaths:  boot.Split(boot.Env("SNOOZE_NO_WAKE_PATHS", "/health,/healthz,/v1/models")),
 		Timing: Timing{
 			Grace:    boot.EnvDur("SNOOZE_GRACE", "1m"),
+			Block:    boot.EnvDur("SNOOZE_BLOCK", "2s"),
 			Settle:   boot.EnvDur("SNOOZE_SETTLE", "45s"),
 			Deadline: boot.EnvDur("SNOOZE_DEADLINE", "3m"),
 			Recovery: boot.EnvDur("SNOOZE_RECOVERY", "2m"),

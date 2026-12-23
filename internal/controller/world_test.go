@@ -5,6 +5,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -40,6 +41,12 @@ type world struct {
 	now    time.Time
 	silent bool // the machine renews no Lease
 	alone  bool // the relay doesn't either
+
+	mu      sync.Mutex
+	busy    bool // what the encoder pod answers
+	problem string
+	asks    int
+	onAsk   func()
 }
 
 func newWorld(t *testing.T) *world {
@@ -64,7 +71,7 @@ func newWorld(t *testing.T) *world {
 	lease := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: "gpu", Namespace: "kube-node-lease"}}
 	w.cs = fake.NewSimpleClientset(node, always, relayLease, pod, lease)
 	w.dyn = dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
-		map[schema.GroupVersionResource]string{api.WakeRequests: "WakeRequestList"})
+		map[schema.GroupVersionResource]string{api.WakeRequests: "WakeRequestList", api.WakePolicies: "WakePolicyList"})
 	// What a real API server does on create.
 	w.cs.PrependReactor("create", "*", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		o := a.(k8stesting.CreateAction).GetObject().(metav1.Object)
@@ -91,6 +98,15 @@ func (w *world) restart() {
 		MetricsURL: noTraefik(w.t), Entrypoint: "snooze"}, w.cs, w.dyn)
 	w.c.now = func() time.Time { return w.now }
 	w.c.started = w.now
+	w.c.askBusy = func(context.Context, string) (bool, string) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.asks++
+		if w.onAsk != nil {
+			w.onAsk()
+		}
+		return w.busy || w.problem != "", w.problem
+	}
 }
 
 func check(t *testing.T, err error) {
@@ -109,6 +125,7 @@ func (w *world) pass() {
 		w.renew("snooze-system", "snooze-relay-always-on")
 	}
 	w.c.Pass(ctx)
+	w.c.asking.Wait() // so that a test sees the answers on the next pass
 }
 
 func (w *world) renew(ns, name string) {

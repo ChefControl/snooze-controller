@@ -43,15 +43,15 @@ func (c *Controller) lookupMAC(ctx context.Context, n *corev1.Node, pods []corev
 	if !done {
 		return true, nil
 	}
-	annos := map[string]string{annoBoot: boot}
-	card, err := lookupResult(job, pods)
+	annos := map[string]any{annoBoot: boot}
+	card, lookupErr := lookupResult(job, pods)
+	if failed {
+		lookupErr = fmt.Errorf("job %s failed", job.Name)
+	}
 	switch {
-	case failed || err != nil:
-		if err == nil {
-			err = fmt.Errorf("job %s failed", job.Name)
-		}
+	case lookupErr != nil:
 		c.kube.Event(ctx, n, corev1.EventTypeWarning, "MACLookupFailed",
-			fmt.Sprintf("Could not find its MAC address (%v); keeping the last known one (%q)", err, api.MAC(n.Annotations)))
+			fmt.Sprintf("Could not find its MAC address (%v); keeping the last known one (%q)", lookupErr, api.MAC(n.Annotations)))
 	default:
 		annos[api.AnnoFoundMAC] = card.MAC
 		logf("%s: found MAC address of %s", n.Name, card.Interface)
@@ -61,16 +61,11 @@ func (c *Controller) lookupMAC(ctx context.Context, n *corev1.Node, pods []corev
 		}
 	}
 	// The result first and the Job's deletion last, so a crash in between only repeats the deletion.
-	if err := c.kube.patchNodeMeta(ctx, n.Name, nil, annos); err != nil {
+	if err := c.kube.patchNode(ctx, n.Name, nil, annos, nil); err != nil {
 		return true, err
 	}
-	for k, v := range annos {
-		if n.Annotations == nil {
-			n.Annotations = map[string]string{}
-		}
-		n.Annotations[k] = v
-	}
-	return false, c.kube.DeleteJob(ctx, job.Name)
+	c.wakeLoop() // the next pass sees the address
+	return true, c.kube.DeleteJob(ctx, job.Name)
 }
 
 // lookupResult reads what the Job's pod left in its termination message. It comes from the machine, so
@@ -110,7 +105,7 @@ func finished(j *batchv1.Job) (done, failed bool) {
 // lookupJob only reads /sys and /proc in the host's network. It has no privileges and no service
 // account token.
 func (k *Kube) lookupJob(node, boot string) *batchv1.Job {
-	no, yes, retries, limit, user := false, true, int32(2), int64(300), int64(65532)
+	no, yes, retries, limit, ttl, user := false, true, int32(2), int64(300), int32(3600), int64(65532)
 	j := k.ownJob(lookupJobName(node), node, corev1.PodSpec{
 		HostNetwork: true,
 		Containers: []corev1.Container{{
@@ -124,6 +119,6 @@ func (k *Kube) lookupJob(node, boot string) *batchv1.Job {
 		}},
 	})
 	j.Annotations = map[string]string{annoBoot: boot}
-	j.Spec.BackoffLimit, j.Spec.ActiveDeadlineSeconds = &retries, &limit
+	j.Spec.BackoffLimit, j.Spec.ActiveDeadlineSeconds, j.Spec.TTLSecondsAfterFinished = &retries, &limit, &ttl
 	return j
 }

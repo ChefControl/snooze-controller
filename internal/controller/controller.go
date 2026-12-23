@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -52,15 +54,19 @@ type Controller struct {
 
 	started time.Time
 
-	mu  sync.Mutex
-	mem map[string]*nodeMem
+	mu      sync.Mutex
+	mem     map[string]*nodeMem
+	answers map[busyKey]busyAnswer
+
+	asking  sync.WaitGroup // busy probes in the background
+	askBusy func(ctx context.Context, url string) (busy bool, problem string)
 
 	snoozes, wakes, wakeFailures, recoveries, repairs int
 }
 
 func New(cfg Config, cs kubernetes.Interface, dyn dynamic.Interface) *Controller {
 	return &Controller{cfg: cfg, kube: &Kube{c: cs, cfg: cfg}, api: api.Client{Dynamic: dyn}, now: time.Now, started: time.Now(),
-		mem: map[string]*nodeMem{}, kick: make(chan struct{}, 1)}
+		mem: map[string]*nodeMem{}, answers: map[busyKey]busyAnswer{}, askBusy: askBusy, kick: make(chan struct{}, 1)}
 }
 
 func (c *Controller) memFor(node string) *nodeMem {
@@ -113,32 +119,52 @@ func (c *Controller) watchRequests(ctx context.Context) {
 	}
 }
 
-// Pass looks at every machine once and acts on what it finds.
+// facts is what one pass knows beyond a single machine.
+type facts struct {
+	policies  []api.WakePolicy
+	jobs      map[string]*batchv1.Job
+	relays    map[string]bool // zones with a live relay
+	open      int
+	metricsOK bool
+	asked     map[busyKey]bool
+}
+
+// Pass looks at every machine once and acts on what it finds. The order matters: the machines are read
+// first, and for one that is blocked the busy probes are asked before anything else is read. So what
+// decides about its sleep is all newer than the block.
 func (c *Controller) Pass(ctx context.Context) {
+	if err := c.pass(ctx); err != nil && ctx.Err() == nil {
+		logf("%v", err)
+	}
+}
+
+func (c *Controller) pass(ctx context.Context) error {
 	nodes, err := c.kube.c.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 	if err != nil {
-		logf("list nodes: %v", err)
-		return
+		return fmt.Errorf("list nodes: %w", err)
+	}
+	f := facts{asked: map[busyKey]bool{}}
+	if f.policies, err = c.api.ListPolicies(ctx); err != nil {
+		return fmt.Errorf("list wake policies: %w", err)
+	}
+	if err := c.askBlocked(ctx, nodes.Items, f.policies); err != nil {
+		return err
 	}
 	requests, err := c.api.ListRequests(ctx)
 	if err != nil {
-		logf("list wake requests: %v", err)
-		return
+		return fmt.Errorf("list wake requests: %w", err)
 	}
-	open, merr := traefik.OpenConnections(ctx, c.cfg.MetricsURL, c.cfg.Entrypoint)
-	if merr != nil {
+	if f.jobs, err = c.kube.Jobs(ctx); err != nil {
+		return fmt.Errorf("list jobs: %w", err)
+	}
+	if f.relays, err = c.kube.LiveRelays(ctx, nodes.Items, c.now()); err != nil {
+		return fmt.Errorf("list relays: %w", err)
+	}
+	var merr error
+	if f.open, merr = traefik.OpenConnections(ctx, c.cfg.MetricsURL, c.cfg.Entrypoint); merr != nil {
 		logf("traefik metrics: %v", merr)
 	}
-	jobs, err := c.kube.Jobs(ctx)
-	if err != nil {
-		logf("list jobs: %v", err)
-		return
-	}
-	relays, err := c.kube.LiveRelays(ctx, nodes.Items, c.now())
-	if err != nil {
-		logf("list relays: %v", err)
-		return
-	}
+	f.metricsOK = merr == nil
 	byNode := map[string][]api.WakeRequest{}
 	for _, r := range requests {
 		byNode[r.Spec.Node] = append(byNode[r.Spec.Node], r)
@@ -150,13 +176,39 @@ func (c *Controller) Pass(ctx context.Context) {
 			continue
 		}
 		known[n.Name] = true
-		if err := c.reconcile(ctx, n, byNode[n.Name], jobs, relays, open, merr == nil); err != nil {
+		if err := c.reconcile(ctx, n, byNode[n.Name], f); err != nil {
 			logf("%s: %v", n.Name, err)
+			continue
 		}
 		c.settleProblems(n.Name)
 	}
 	c.forget(known)
+	c.keepAnswers(f.asked)
 	c.unmanaged(ctx, nodes.Items, requests, known)
+	return nil
+}
+
+// askBlocked asks the busy probes of the machines that are about to sleep, and waits for the answers.
+func (c *Controller) askBlocked(ctx context.Context, nodes []corev1.Node, policies []api.WakePolicy) error {
+	var qs []question
+	for i := range nodes {
+		if n := &nodes[i]; n.Annotations[api.AnnoBlocked] != "" && stateOf(n) == Awake {
+			pods, err := c.kube.PodsOnNode(ctx, n.Name)
+			if err != nil {
+				return err
+			}
+			qs = append(qs, questions(policies, pods)...)
+		}
+	}
+	c.askNow(ctx, qs)
+	return nil
+}
+
+func stateOf(n *corev1.Node) State {
+	if s := State(n.Labels[api.LabelState]); s == Snoozing || s == Waking {
+		return s
+	}
+	return Awake
 }
 
 // unmanaged answers the requests that name a machine snooze doesn't look after.
@@ -186,12 +238,8 @@ func (c *Controller) unmanaged(ctx context.Context, nodes []corev1.Node, request
 	}
 }
 
-func (c *Controller) reconcile(ctx context.Context, n *corev1.Node, requests []api.WakeRequest, jobs map[string]*batchv1.Job, relays map[string]bool, open int, metricsOK bool) error {
-	now := c.now()
-	state := State(n.Labels[api.LabelState])
-	if state != Snoozing && state != Waking {
-		state = Awake
-	}
+func (c *Controller) reconcile(ctx context.Context, n *corev1.Node, requests []api.WakeRequest, f facts) error {
+	now, state := c.now(), stateOf(n)
 	since, _ := time.Parse(time.RFC3339, n.Annotations[api.AnnoSince])
 	failures, _ := strconv.Atoi(n.Annotations[annoFailures])
 	pods, err := c.kube.PodsOnNode(ctx, n.Name)
@@ -211,6 +259,8 @@ func (c *Controller) reconcile(ctx context.Context, n *corev1.Node, requests []a
 		}
 	}
 
+	lastSeen, answering := c.kube.Answering(ctx, n, now)
+
 	// Traffic through Traefik is the reason while it is recent or a connection is open.
 	c.mu.Lock()
 	m := c.memFor(n.Name)
@@ -218,7 +268,7 @@ func (c *Controller) reconcile(ctx context.Context, n *corev1.Node, requests []a
 		m.State = state
 		m.QuietSince = time.Time{}
 	}
-	if open > 0 && state == Awake {
+	if f.open > 0 && state == Awake {
 		m.LastTraffic = now
 	}
 	traffic := m.LastTraffic
@@ -228,17 +278,41 @@ func (c *Controller) reconcile(ctx context.Context, n *corev1.Node, requests []a
 	if !traffic.IsZero() && now.Sub(traffic) < after && !(failures > 0 && state == Snoozing && !traffic.After(since)) {
 		reasons[api.NewRequest(n.Name, because).Name] = because
 	}
-	for _, b := range c.jobReasons(n, state, jobs, pods) {
+	for _, b := range c.jobReasons(n, state, f.jobs, pods) {
 		reasons[api.NewRequest(n.Name, b).Name] = b
+	}
+	// Only a pod on an awake machine can be asked whether it is busy.
+	var qs []question
+	if state == Awake {
+		qs = questions(f.policies, pods)
+		for _, q := range qs {
+			f.asked[q.busyKey] = true
+		}
+	}
+	if answering {
+		c.askDue(ctx, qs)
+	}
+	busy, problems, asked := c.busy(qs)
+	for pod, b := range busy {
+		if b {
+			b := api.Because{Pod: pod}
+			reasons[api.NewRequest(n.Name, b).Name] = b
+		}
+	}
+	if len(problems) > 0 {
+		slices.Sort(problems)
+		c.warn(ctx, n, "BusyProbeFailed", strings.Join(problems, "; "))
 	}
 	requests, err = c.syncRequests(ctx, n, requests, reasons, func(r *api.WakeRequest) string {
 		switch b := r.Spec.Because; {
 		case b.Manual != "":
 			return manualEnded(r, now)
 		case b.Job != "":
-			return c.jobEnded(b.Job, n, jobs, pods)
+			return c.jobEnded(b.Job, n, f.jobs, pods)
+		case b.Pod != "":
+			return busyEnded(b.Pod, state, answering, busy, qs)
 		case b == because:
-			if metricsOK && now.Sub(later(traffic, r.ActiveAt())) >= after {
+			if f.metricsOK && now.Sub(later(traffic, r.ActiveAt())) >= after {
 				return "no traffic for " + after.String()
 			}
 			return ""
@@ -259,10 +333,10 @@ func (c *Controller) reconcile(ctx context.Context, n *corev1.Node, requests []a
 	}
 
 	o := Observation{
-		Now: now, State: state, Since: since,
+		Now: now, State: state, Since: since, LastSeen: lastSeen, Answering: answering,
 		Enabled:   n.Labels[api.LabelEnabled] == "true",
 		Requested: len(requests) > 0,
-		Occupied:  !metricsOK,
+		Occupied:  !f.metricsOK,
 		JobExists: job != nil,
 		Marked:    maintenanceOn(n),
 	}
@@ -279,7 +353,13 @@ func (c *Controller) reconcile(ctx context.Context, n *corev1.Node, requests []a
 			}
 		}
 	}
-	o.LastSeen, o.Answering = c.kube.Answering(ctx, n, now)
+	if b := n.Annotations[api.AnnoBlocked]; b != "" {
+		at, _ := time.Parse(time.RFC3339, b)
+		o.Blocked = true
+		if !asked.Before(at) { // every pod has answered since the block
+			o.BlockedFor = now.Sub(at)
+		}
+	}
 	if state == Awake && o.Enabled && o.Answering && !o.JobExists {
 		looking, err := c.lookupMAC(ctx, n, pods)
 		if err != nil {
@@ -287,7 +367,7 @@ func (c *Controller) reconcile(ctx context.Context, n *corev1.Node, requests []a
 		}
 		o.Occupied = o.Occupied || looking
 	}
-	c.wakeable(ctx, n, relays, &o)
+	c.wakeable(ctx, n, f.relays, &o)
 	c.mu.Lock()
 	m.Requests = len(requests)
 	if o.Answering {
@@ -350,6 +430,12 @@ func (c *Controller) act(ctx context.Context, n *corev1.Node, pods []corev1.Pod,
 		// Hand it back to the state machine: a request wakes it, and it recovers once it answers.
 		// The gates close so no request reaches its pods before the probe passes. It is not cordoned:
 		// nothing was suspended here, and Kubernetes already taints a node that is down.
+		if n.Spec.Unschedulable && !o.JobExists && !o.Marked && !o.Blocked {
+			// Somebody else cordoned it, so it must stay that way when it is back.
+			if err := c.kube.patchNode(ctx, n.Name, nil, map[string]any{annoKeepCordon: "true"}, nil); err != nil {
+				return o.State, err
+			}
+		}
 		if err := c.kube.SetState(ctx, n.Name, Snoozing, now, 0); err != nil {
 			return o.State, err
 		}
@@ -362,6 +448,10 @@ func (c *Controller) act(ctx context.Context, n *corev1.Node, pods []corev1.Pod,
 		}
 		c.kube.Event(ctx, n, corev1.EventTypeWarning, "SnoozeStateMismatch", msg)
 		return Snoozing, nil
+	case Block:
+		return Awake, c.kube.Block(ctx, n, now)
+	case Unblock:
+		return Awake, c.kube.Unblock(ctx, n)
 	case StartSnooze:
 		return Snoozing, c.startSnooze(ctx, n, pods, now)
 	case StartWake:
@@ -521,12 +611,9 @@ func (c *Controller) wakeable(ctx context.Context, n *corev1.Node, relays map[st
 	c.warn(ctx, n, "CannotWake", o.CannotWake)
 }
 
-// startSnooze: label first and Job last, so a crash at any step leaves a state Decide recovers from.
+// startSnooze suspends a machine that is already blocked: label first and Job last, so a crash at any step leaves a state Decide recovers from.
 func (c *Controller) startSnooze(ctx context.Context, n *corev1.Node, pods []corev1.Pod, now time.Time) error {
 	if err := c.kube.SetState(ctx, n.Name, Snoozing, now, 0); err != nil {
-		return err
-	}
-	if err := c.kube.Cordon(ctx, n.Name, true); err != nil {
 		return err
 	}
 	if _, err := c.kube.SetGates(ctx, pods, false, now); err != nil {
@@ -549,7 +636,7 @@ func (c *Controller) finishWake(ctx context.Context, n *corev1.Node, pods []core
 	if err := c.kube.DeleteJob(ctx, jobName(n.Name)); err != nil {
 		return err
 	}
-	if err := c.kube.Cordon(ctx, n.Name, false); err != nil {
+	if err := c.kube.Unblock(ctx, n); err != nil {
 		return err
 	}
 	if err := c.kube.SetMaintenance(ctx, n.Name, false, now); err != nil {

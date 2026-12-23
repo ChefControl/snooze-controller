@@ -94,6 +94,25 @@ func (c *Controller) remind(ctx context.Context, n *corev1.Node, r *api.WakeRequ
 		"Kept awake since %s by wake request %s (%s)", r.CreationTimestamp.UTC().Format("2006-01-02 15:04 MST"), r.Name, r.Spec.Because))
 }
 
+// busyEnded says why a pod's busy request is over; empty while it isn't. A machine that isn't awake
+// can't be asked, so its request stays until the pod can answer again.
+func busyEnded(key string, state State, answering bool, busy map[string]bool, qs []question) string {
+	if state != Awake || !answering {
+		return ""
+	}
+	asked := false
+	for _, q := range qs {
+		asked = asked || q.name == key
+	}
+	if !asked {
+		return "the pod isn't running, or no policy asks it any more"
+	}
+	if b, known := busy[key]; known && !b {
+		return "the pod says it is idle"
+	}
+	return ""
+}
+
 // phase says where a request stands, given what its machine is doing after this pass.
 func phase(o Observation, state State) (api.Phase, string) {
 	switch {

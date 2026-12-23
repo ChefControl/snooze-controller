@@ -199,13 +199,13 @@ func TestSwitchedOnByHand(t *testing.T) {
 // A crash between the label and the Job leaves a machine that is labelled snoozing but runs.
 func TestCrashWhileSuspending(t *testing.T) {
 	w := newWorld(t)
+	check(t, w.c.kube.Block(ctx, w.node(), w.now))
 	check(t, w.c.kube.SetState(ctx, "gpu", Snoozing, w.now, 0))
-	check(t, w.c.kube.Cordon(ctx, "gpu", true))
 	w.restart()
 	w.run(5 * time.Second)
 	w.want(Awake, "it never slept")
-	if w.node().Spec.Unschedulable {
-		t.Error("still cordoned")
+	if w.blocked() || w.node().Spec.Unschedulable {
+		t.Error("still blocked")
 	}
 }
 

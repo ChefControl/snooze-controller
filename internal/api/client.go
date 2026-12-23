@@ -40,6 +40,14 @@ func (c Client) ListRequests(ctx context.Context) ([]WakeRequest, error) {
 	return fromList[WakeRequest](l)
 }
 
+func (c Client) ListPolicies(ctx context.Context) ([]WakePolicy, error) {
+	l, err := c.Dynamic.Resource(WakePolicies).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return fromList[WakePolicy](l)
+}
+
 func (c Client) CreateRequest(ctx context.Context, r *WakeRequest) (*WakeRequest, error) {
 	m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(r)
 	if err != nil {
