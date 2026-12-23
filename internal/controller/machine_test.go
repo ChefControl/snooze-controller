@@ -5,120 +5,65 @@ import (
 	"time"
 )
 
-var tm = Timing{Settle: 45 * time.Second, Deadline: 3 * time.Minute, Recovery: 2 * time.Minute, Offline: time.Minute}
+var tm = Timing{Grace: time.Minute, Settle: 45 * time.Second, Deadline: 3 * time.Minute, Recovery: 2 * time.Minute, Offline: time.Minute}
 var t0 = time.Date(2026, 12, 12, 3, 0, 0, 0, time.UTC)
 
-func awakeIdle() Observation {
-	return Observation{Now: t0, State: Awake, Enabled: true, NodeAnswering: true, After: 20 * time.Minute,
-		MetricsOK: true, LastActivity: t0.Add(-21 * time.Minute)}
-}
+func ago(d time.Duration) time.Time { return t0.Add(-d) }
 
-func TestAwake(t *testing.T) {
-	cases := []struct {
+func TestDecide(t *testing.T) {
+	awake := Observation{Now: t0, State: Awake, Enabled: true, Answering: true, LastSeen: ago(time.Second), QuietFor: time.Minute}
+	asleep := Observation{Now: t0, State: Snoozing, Since: ago(10 * time.Minute), Enabled: true, JobExists: true, JobCreated: ago(10 * time.Minute)}
+	waking := Observation{Now: t0, State: Waking, Since: ago(20 * time.Second), Requested: true, JobExists: true, JobCreated: ago(10 * time.Minute)}
+	for _, c := range []struct {
 		name string
+		o    Observation
 		mod  func(*Observation)
 		want Action
 	}{
-		{"idle long enough", func(o *Observation) {}, StartSnooze},
-		{"recent activity", func(o *Observation) { o.LastActivity = t0.Add(-5 * time.Minute) }, None},
-		{"open connection", func(o *Observation) { o.OpenConns = 1 }, None},
-		{"switched off", func(o *Observation) { o.Enabled = false }, None},
-		{"silent briefly (reboot)", func(o *Observation) { o.NodeAnswering, o.SilentFor = false, 59*time.Second }, None},
-		{"silent too long (powered off, Windows)", func(o *Observation) { o.NodeAnswering, o.SilentFor = false, time.Minute }, MarkSnoozing},
-		{"powered off while switched off", func(o *Observation) {
-			o.Enabled, o.NodeAnswering, o.SilentFor = false, false, time.Minute
-		}, MarkSnoozing},
-		{"stay-awake window", func(o *Observation) { o.InStayAwake = true }, None},
-		{"job running", func(o *Observation) { o.OtherJobsRunning = 1 }, None},
-		{"metrics down", func(o *Observation) { o.MetricsOK = false }, None},
-		{"leftover snooze job", func(o *Observation) { o.JobExists = true }, Repair},
-		{"leftover maintenance condition", func(o *Observation) { o.Marked = true }, Repair},
-		// Labelled awake by an agent re-applying node labels at boot, before the node is Ready.
-		{"leftover snooze, not answering", func(o *Observation) { o.JobExists, o.Marked, o.NodeAnswering = true, true, false }, MarkSnoozing},
-		{"leftover snooze, switched off", func(o *Observation) { o.JobExists, o.Marked, o.Enabled = true, true, false }, Repair},
-		{"no label yet", func(o *Observation) { o.State = "" }, StartSnooze},
-	}
-	for _, c := range cases {
-		o := awakeIdle()
-		c.mod(&o)
-		if got := Decide(o, tm); got != c.want {
-			t.Errorf("%s: got %v want %v", c.name, got, c.want)
+		{"nothing needs it", awake, func(o *Observation) {}, StartSnooze},
+		{"no label yet", awake, func(o *Observation) { o.State = "" }, StartSnooze},
+		{"requested", awake, func(o *Observation) { o.Requested = true }, None},
+		{"quiet for less than the grace time", awake, func(o *Observation) { o.QuietFor = 59 * time.Second }, None},
+		{"switched off", awake, func(o *Observation) { o.Enabled = false }, None},
+		{"could not be woken again", awake, func(o *Observation) { o.CannotWake = "no relay" }, None},
+		{"silent briefly (reboot)", awake, func(o *Observation) { o.Answering, o.SilentFor = false, 59*time.Second }, None},
+		{"silent too long (powered off, Windows)", awake, func(o *Observation) { o.Answering, o.SilentFor = false, time.Minute }, MarkSnoozing},
+		{"powered off while switched off", awake, func(o *Observation) { o.Enabled, o.Answering, o.SilentFor = false, false, time.Minute }, MarkSnoozing},
+		{"leftover snooze job", awake, func(o *Observation) { o.JobExists = true }, Repair},
+		{"leftover maintenance condition", awake, func(o *Observation) { o.Marked, o.Enabled = true, false }, Repair},
+		{"leftover snooze, not answering", awake, func(o *Observation) { o.JobExists, o.Marked, o.Answering = true, true, false }, MarkSnoozing},
+
+		{"asleep", asleep, func(o *Observation) {}, None},
+		{"asleep and requested", asleep, func(o *Observation) { o.Requested = true }, StartWake},
+		{"requested, but it can't be woken", asleep, func(o *Observation) { o.Requested, o.CannotWake = true, "no relay" }, None},
+		{"requested, pausing after a failed wake", asleep, func(o *Observation) { o.Requested, o.RetryAt = true, t0.Add(time.Second) }, None},
+		{"requested, the pause is over", asleep, func(o *Observation) { o.Requested, o.RetryAt = true, t0 }, StartWake},
+		{"found running", asleep, func(o *Observation) { o.Answering = true }, Recover},
+		{"found running and requested", asleep, func(o *Observation) { o.Answering, o.Requested = true, true }, Recover},
+		{"its job only just started", asleep, func(o *Observation) { o.Answering, o.JobCreated = true, ago(time.Minute) }, None},
+		{"requested just after its job started", asleep, func(o *Observation) { o.Answering, o.JobCreated, o.Requested = true, ago(time.Second), true }, StartWake},
+		{"crashed before the job", asleep, func(o *Observation) { o.Answering, o.JobExists = true, false }, Recover},
+
+		{"not up yet", waking, func(o *Observation) {}, ResendWake},
+		{"up", waking, func(o *Observation) { o.Answering, o.LastSeen = true, ago(time.Second) }, FinishWake},
+		{"up, though nobody needs it any more", waking, func(o *Observation) { o.Answering, o.LastSeen, o.Requested = true, ago(time.Second), false }, FinishWake},
+		{"last seen before the wake began", waking, func(o *Observation) { o.Answering, o.LastSeen = true, ago(21*time.Second) }, ResendWake},
+		{"may still be on its way to sleep", waking, func(o *Observation) {
+			o.Answering, o.LastSeen, o.JobCreated = true, ago(time.Second), ago(44*time.Second)
+		}, ResendWake},
+		{"no answer for too long", waking, func(o *Observation) { o.Since = ago(3 * time.Minute) }, WakeFailed},
+	} {
+		c.mod(&c.o)
+		if got := Decide(c.o, tm); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
 		}
 	}
 }
 
-func snoozing() Observation {
-	return Observation{Now: t0, State: Snoozing, Since: t0.Add(-10 * time.Minute), Enabled: true,
-		JobExists: true, JobCreated: t0.Add(-10 * time.Minute)}
-}
-
-func TestSnoozing(t *testing.T) {
-	o := snoozing()
-	if got := Decide(o, tm); got != None {
-		t.Errorf("asleep: got %v", got)
-	}
-	o.WakeWanted = true
-	if got := Decide(o, tm); got != StartWake {
-		t.Errorf("request: got %v", got)
-	}
-	// Crash after the label but before the Job: the node is still answering.
-	o = snoozing()
-	o.JobExists = false
-	o.NodeAnswering = true
-	if !NeedsProbe(o, tm) {
-		t.Error("crash recovery should probe")
-	}
-	o.ProbeOK = true
-	if got := Decide(o, tm); got != Recover {
-		t.Errorf("crash before job: got %v", got)
-	}
-	// Job just created, node still looks Ready: give it time to sleep.
-	o = snoozing()
-	o.JobCreated = t0.Add(-30 * time.Second)
-	o.NodeAnswering = true
-	o.ProbeOK = true
-	if got := Decide(o, tm); got != None {
-		t.Errorf("fresh job: got %v", got)
-	}
-	// Suspend refused or power button: still answering after the recovery time.
-	o.JobCreated = t0.Add(-3 * time.Minute)
-	if got := Decide(o, tm); got != Recover {
-		t.Errorf("never slept: got %v", got)
-	}
-	o.ProbeOK = false
-	if got := Decide(o, tm); got != None {
-		t.Errorf("answering but probe fails: got %v", got)
-	}
-}
-
-func waking() Observation {
-	return Observation{Now: t0, State: Waking, Since: t0.Add(-20 * time.Second),
-		JobExists: true, JobCreated: t0.Add(-10 * time.Minute)}
-}
-
-func TestWaking(t *testing.T) {
-	o := waking()
-	if got := Decide(o, tm); got != ResendWake {
-		t.Errorf("still asleep: got %v", got)
-	}
-	o.NodeAnswering = true
-	if got := Decide(o, tm); got != ResendWake {
-		t.Errorf("answering, probe not passed: got %v", got)
-	}
-	o.ProbeOK = true
-	if got := Decide(o, tm); got != FinishWake {
-		t.Errorf("woke: got %v", got)
-	}
-	// A request seconds after the snooze started: the node may not be asleep yet.
-	o = waking()
-	o.JobCreated = t0.Add(-10 * time.Second)
-	o.NodeAnswering, o.ProbeOK = true, true
-	if NeedsProbe(o, tm) || Decide(o, tm) != ResendWake {
-		t.Errorf("before settle: should keep resending")
-	}
-	o = waking()
-	o.Since = t0.Add(-3 * time.Minute)
-	if got := Decide(o, tm); got != WakeFailed {
-		t.Errorf("deadline: got %v", got)
+func TestBackoff(t *testing.T) {
+	for n, want := range map[int]time.Duration{0: 0, 1: 2 * time.Minute, 2: 4 * time.Minute, 5: 32 * time.Minute, 6: time.Hour, 60: time.Hour} {
+		if got := backoff(n); got != want {
+			t.Errorf("backoff(%d) = %s, want %s", n, got, want)
+		}
 	}
 }

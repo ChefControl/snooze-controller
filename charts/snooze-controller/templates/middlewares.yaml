@@ -1,7 +1,7 @@
 {{- if .Values.traefik.enabled }}
 {{- $node := required "traefik.wake.node is required" .Values.traefik.wake.node }}
-# <wake> tells the controller about every request (it checks the API key, counts activity and wakes
-# a snoozing node); <hold> retries the connection while the node wakes. Put both, in that order,
+# <wake> tells the controller about every request (it counts activity and wakes a
+# snoozing node); <hold> retries the connection while the node wakes. Put both, in that order,
 # on the Traefik entrypoint that serves the node.
 apiVersion: traefik.io/v1alpha1
 kind: Middleware

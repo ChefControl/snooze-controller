@@ -2,7 +2,8 @@ package controller
 
 import "time"
 
-// State is the value of the snooze/state node label.
+// State is the value of the snooze/state node label. It says what the machine is doing, and nothing
+// about whether the pods on it are healthy.
 type State string
 
 const (
@@ -11,34 +12,32 @@ const (
 	Waking   State = "waking"
 )
 
-// Observation is everything the controller knows about one node at one tick.
-// It is read from the API and Traefik; Decide never touches either.
+// Observation is everything the controller knows about one machine on one pass.
+// It is read from the API; Decide never touches it.
 type Observation struct {
-	Now              time.Time
-	State            State
-	Since            time.Time     // when the node entered State (annotation snooze/since)
-	Enabled          bool          // label snooze/enabled == "true"
-	NodeAnswering    bool          // Ready and its kubelet Lease renewed recently
-	SilentFor        time.Duration // how long the controller has seen it not answering; 0 while it answers
-	After            time.Duration
-	InStayAwake      bool
-	OtherJobsRunning int // Job pods on the node outside snooze-system
-	MetricsOK        bool
-	OpenConns        int
-	LastActivity     time.Time
-	WakeWanted       bool // a request that may wake the node arrived after Since
-	JobExists        bool
-	JobCreated       time.Time
-	Marked           bool // MaintenanceInProgress=True: the controller's own sign that it suspended the node
-	ProbeOK          bool // only read when NeedsProbe is true
+	Now        time.Time
+	State      State
+	Since      time.Time     // when the machine entered State (annotation snooze/since)
+	Enabled    bool          // label snooze/enabled == "true"
+	Answering  bool          // Ready and its kubelet Lease renewed recently
+	LastSeen   time.Time     // when its kubelet Lease was last renewed
+	SilentFor  time.Duration // how long the controller has seen it not answering; 0 while it answers
+	Requested  bool          // at least one wake request names it
+	QuietFor   time.Duration // how long none has
+	RetryAt    time.Time     // after a failed wake, when to try again; zero: at once
+	CannotWake string        // why it can't be woken right now; empty if it can
+	JobExists  bool
+	JobCreated time.Time
+	Marked     bool // MaintenanceInProgress=True: the controller's own sign that it suspended the machine
 }
 
 // Timing holds the controller settings that drive transitions.
 type Timing struct {
+	Grace    time.Duration // a machine sleeps after this long without a wake request
 	Settle   time.Duration // a wake counts only this long after the Snooze Job was created
 	Deadline time.Duration // waking gives up after this
-	Recovery time.Duration // a snoozing node still answering this long after its Job was created is awake
-	Offline  time.Duration // an awake node silent for this long is down, whatever its label says
+	Recovery time.Duration // a snoozing machine still answering this long after its Job was created is awake
+	Offline  time.Duration // an awake machine silent for this long is down, whatever its label says
 }
 
 type Action int
@@ -49,7 +48,7 @@ const (
 	StartWake           // snoozing -> waking
 	ResendWake          // waking: send another packet (the loop throttles it)
 	FinishWake          // waking -> awake
-	Recover             // snoozing -> awake: the node never slept, or woke on its own
+	Recover             // snoozing -> awake: the machine never slept, or woke on its own
 	WakeFailed          // waking -> snoozing
 	Repair              // labelled awake and answering, but a snooze was never undone: undo it now
 	MarkSnoozing        // labelled awake but asleep or powered off: correct the label
@@ -59,39 +58,22 @@ func (a Action) String() string {
 	return [...]string{"None", "StartSnooze", "StartWake", "ResendWake", "FinishWake", "Recover", "WakeFailed", "Repair", "MarkSnoozing"}[a]
 }
 
-func settled(o Observation, t Timing) bool {
-	return !o.JobExists || o.Now.Sub(o.JobCreated) >= t.Settle
-}
-
-func recoverable(o Observation, t Timing) bool {
-	return o.NodeAnswering && (!o.JobExists || o.Now.Sub(o.JobCreated) >= t.Recovery)
-}
-
-// NeedsProbe says whether Decide will read ProbeOK, so the loop only runs the
-// (slow) 1-token generation when it matters.
-func NeedsProbe(o Observation, t Timing) bool {
-	switch o.State {
-	case Snoozing:
-		return !o.WakeWanted && recoverable(o, t)
-	case Waking:
-		return o.NodeAnswering && settled(o, t)
-	}
-	return false
-}
-
-// Decide is the whole state machine. Every state has a way back to awake.
+// Decide is the whole state machine: a machine is awake while at least one wake request names it.
+// Every state has a way back to awake.
 func Decide(o Observation, t Timing) Action {
 	switch o.State {
 	case Snoozing:
-		if o.WakeWanted {
-			return StartWake
-		}
-		if recoverable(o, t) && o.ProbeOK {
+		if o.Answering && (!o.JobExists || o.Now.Sub(o.JobCreated) >= t.Recovery) {
 			return Recover
+		}
+		if o.Requested && o.CannotWake == "" && !o.Now.Before(o.RetryAt) {
+			return StartWake
 		}
 		return None
 	case Waking:
-		if o.NodeAnswering && settled(o, t) && o.ProbeOK {
+		// It must have reported in since the wake began: a Lease from just before it slept looks
+		// fresh too. And its Job must be old enough that it isn't still on its way to sleep.
+		if o.Answering && o.LastSeen.After(o.Since) && (!o.JobExists || o.Now.Sub(o.JobCreated) >= t.Settle) {
 			return FinishWake
 		}
 		if o.Now.Sub(o.Since) >= t.Deadline {
@@ -103,22 +85,31 @@ func Decide(o Observation, t Timing) Action {
 		// was changed behind the controller's back (by hand, or by an agent re-applying node labels
 		// at boot), so the snooze was never undone and the node may still be cordoned.
 		if o.JobExists || o.Marked {
-			if o.NodeAnswering {
+			if o.Answering {
 				return Repair
 			}
 			return MarkSnoozing
 		}
 		// Powered off, crashed or suspended by someone else. Short gaps (a reboot, a kubelet restart)
 		// are left alone; after that the label must say what is true, or no request would wake it.
-		if !o.NodeAnswering && o.SilentFor >= t.Offline {
-			return MarkSnoozing
-		}
-		if !o.Enabled || !o.NodeAnswering || o.InStayAwake || o.OtherJobsRunning > 0 || !o.MetricsOK || o.OpenConns > 0 {
+		if !o.Answering {
+			if o.SilentFor >= t.Offline {
+				return MarkSnoozing
+			}
 			return None
 		}
-		if o.Now.Sub(o.LastActivity) >= o.After {
-			return StartSnooze
+		// A machine that can't be woken again never sleeps.
+		if !o.Enabled || o.Requested || o.CannotWake != "" || o.QuietFor < t.Grace {
+			return None
 		}
-		return None
+		return StartSnooze
 	}
+}
+
+// backoff is the pause after the nth failed wake in a row: 2, 4, 8 minutes and so on, up to an hour.
+func backoff(failures int) time.Duration {
+	if failures <= 0 {
+		return 0
+	}
+	return min(time.Minute<<min(failures, 6), time.Hour)
 }

@@ -1,0 +1,93 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: wakerequests.snooze.chefcontrol.github.io
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  group: snooze.chefcontrol.github.io
+  scope: Cluster
+  names:
+    kind: WakeRequest
+    listKind: WakeRequestList
+    plural: wakerequests
+    singular: wakerequest
+    shortNames: [wreq]
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - {name: Node, type: string, jsonPath: .spec.node}
+        - {name: Phase, type: string, jsonPath: .status.phase}
+        - {name: Job, type: string, jsonPath: .spec.because.job}
+        - {name: Service, type: string, jsonPath: .spec.because.service}
+        - {name: Pod, type: string, jsonPath: .spec.because.pod}
+        - {name: Manual, type: string, jsonPath: .spec.because.manual}
+        - {name: Age, type: date, jsonPath: .metadata.creationTimestamp}
+        - {name: Message, type: string, jsonPath: .status.message, priority: 1}
+      schema:
+        openAPIV3Schema:
+          type: object
+          description: Keeps a machine awake for one reason. A machine is awake while at least one wake request names it.
+          required: [spec]
+          properties:
+            spec:
+              type: object
+              required: [node, because]
+              properties:
+                node:
+                  type: string
+                  description: The machine to keep awake.
+                  minLength: 1
+                  maxLength: 253
+                because:
+                  type: object
+                  description: Exactly one reason.
+                  minProperties: 1
+                  maxProperties: 1
+                  properties:
+                    job:
+                      type: string
+                      description: A job that needs the machine, as namespace/name.
+                      pattern: ^[^/]+/[^/]+$
+                      maxLength: 320
+                    service:
+                      type: string
+                      description: A service on the machine that is in use, as namespace/name.
+                      pattern: ^[^/]+/[^/]+$
+                      maxLength: 320
+                    pod:
+                      type: string
+                      description: A pod that answered "busy" to its probe, as namespace/name.
+                      pattern: ^[^/]+/[^/]+$
+                      maxLength: 320
+                    manual:
+                      type: string
+                      description: Your own note, such as "maintenance".
+                      minLength: 1
+                      maxLength: 1024
+                until:
+                  type: string
+                  format: date-time
+                  description: When a manual request ends by itself.
+              x-kubernetes-validations:
+                - rule: "!has(self.until) || has(self.because.manual)"
+                  message: only a manual request can have an end time
+                - rule: self.node == oldSelf.node && self.because == oldSelf.because
+                  message: the machine and the reason can't be changed; create another request
+            status:
+              type: object
+              properties:
+                phase:
+                  type: string
+                  enum: [Waiting, Waking, Ready, Failed]
+                message:
+                  type: string
+                  description: Why, in plain words.
+                lastActive:
+                  type: string
+                  format: date-time
+                  description: When the reason was last seen to be true.

@@ -1,0 +1,6 @@
+{{- /* Templates, not crds/: Helm never installs or updates what is in crds/ on an upgrade. The keep
+policy in each file means that uninstalling the chart leaves them, and your policies, in place. */ -}}
+{{- range $path, $_ := .Files.Glob "files/crds/*.yaml" }}
+---
+{{ $.Files.Get $path }}
+{{- end }}

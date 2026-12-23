@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,10 +32,11 @@ func (k *Kube) patchNodeMeta(ctx context.Context, node string, labels, annos map
 	return err
 }
 
-// SetState writes snooze/state and snooze/since together.
-func (k *Kube) SetState(ctx context.Context, node string, s State, now time.Time) error {
-	return k.patchNodeMeta(ctx, node, map[string]string{labelState: string(s)},
-		map[string]string{annoSince: now.UTC().Format(time.RFC3339)})
+// SetState writes the state, when it started and how many wakes in a row have failed, together.
+func (k *Kube) SetState(ctx context.Context, node string, s State, now time.Time, failures int) error {
+	return k.patchNodeMeta(ctx, node, map[string]string{labelState: string(s)}, map[string]string{
+		annoSince:    now.UTC().Format(time.RFC3339Nano),
+		annoFailures: strconv.Itoa(failures)})
 }
 
 func (k *Kube) Cordon(ctx context.Context, node string, on bool) error {
@@ -46,7 +48,7 @@ func (k *Kube) Cordon(ctx context.Context, node string, on bool) error {
 func (k *Kube) SetMaintenance(ctx context.Context, node string, on bool, now time.Time) error {
 	status, reason, msg := "False", "Awake", "Snooze: node is awake"
 	if on {
-		status, reason, msg = "True", reasonSnoozing, "Snooze: node is suspended to RAM; it wakes on the next request"
+		status, reason, msg = "True", reasonSnoozing, "Snooze: node is suspended to RAM; it wakes when a wake request names it"
 	}
 	ts := metav1.NewTime(now)
 	body, _ := json.Marshal(map[string]any{"status": map[string]any{"conditions": []any{map[string]any{
@@ -83,7 +85,7 @@ func (k *Kube) PodsOnNode(ctx context.Context, node string) ([]corev1.Pod, error
 }
 
 // SetGates sets the snooze/awake readiness gate on every gated pod on the node.
-// With onlyChanged, pods already at the value are skipped (the awake-state sync).
+// Pods already at the value are skipped.
 func (k *Kube) SetGates(ctx context.Context, pods []corev1.Pod, value bool, now time.Time) (int, error) {
 	want := corev1.ConditionFalse
 	if value {
@@ -140,7 +142,8 @@ func (k *Kube) DeleteJob(ctx context.Context, node string) error {
 }
 
 // CreateJob makes the Snooze Job. It can run only once: no retries, no restarts, and it tolerates
-// every taint so it is never evicted and replaced while the node sleeps.
+// every taint so it is never evicted and replaced while the node sleeps. It ignores inhibitors, and so
+// logins: only a wake request keeps a machine awake.
 func (k *Kube) CreateJob(ctx context.Context, node string) error {
 	zero := int32(0)
 	priv := true
@@ -160,7 +163,7 @@ func (k *Kube) CreateJob(ctx context.Context, node string) error {
 						Name:            "suspend",
 						Image:           k.cfg.JobImage,
 						ImagePullPolicy: corev1.PullIfNotPresent,
-						Command:         []string{"nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "systemctl", "suspend", "--check-inhibitors=yes"},
+						Command:         []string{"nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "systemctl", "suspend", "--check-inhibitors=no"},
 						SecurityContext: &corev1.SecurityContext{Privileged: &priv},
 					}},
 				},
@@ -172,48 +175,46 @@ func (k *Kube) CreateJob(ctx context.Context, node string) error {
 }
 
 // Answering: Ready, and the kubelet renewed its Lease recently. The Ready condition alone
-// stays True for up to the grace period after the node goes to sleep.
-func (k *Kube) Answering(ctx context.Context, n *corev1.Node, now time.Time) bool {
+// stays True for up to the grace period after the node goes to sleep. It also returns when that was.
+func (k *Kube) Answering(ctx context.Context, n *corev1.Node, now time.Time) (time.Time, bool) {
+	l, err := k.c.CoordinationV1().Leases("kube-node-lease").Get(ctx, n.Name, metav1.GetOptions{})
+	if err != nil || l.Spec.RenewTime == nil {
+		return time.Time{}, false
+	}
 	ready := false
 	for _, c := range n.Status.Conditions {
 		if c.Type == corev1.NodeReady && c.Status == corev1.ConditionTrue {
 			ready = true
 		}
 	}
-	if !ready {
-		return false
-	}
-	l, err := k.c.CoordinationV1().Leases("kube-node-lease").Get(ctx, n.Name, metav1.GetOptions{})
-	if err != nil || l.Spec.RenewTime == nil {
-		return false
-	}
-	return now.Sub(l.Spec.RenewTime.Time) < k.cfg.LeaseFreshness
+	return l.Spec.RenewTime.Time, ready && now.Sub(l.Spec.RenewTime.Time) < k.cfg.LeaseFreshness
 }
 
-// Probe runs a 1-token generation against every pod on the node that has a snooze/probe
-// annotation ("http://:8080/v1/chat/completions"; the pod IP is filled in). No such pods: true.
-func (k *Kube) Probe(ctx context.Context, pods []corev1.Pod) (bool, string) {
-	for _, p := range pods {
-		url := p.Annotations[annoProbe]
-		if url == "" || p.DeletionTimestamp != nil {
-			continue
-		}
-		if p.Status.PodIP == "" {
-			return false, p.Name + ": no pod IP"
-		}
-		url = strings.Replace(url, "://:", "://"+p.Status.PodIP+":", 1)
-		cctx, cancel := context.WithTimeout(ctx, k.cfg.ProbeTimeout)
-		req, _ := http.NewRequestWithContext(cctx, http.MethodPost, url, strings.NewReader(k.cfg.ProbeBody))
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := http.DefaultClient.Do(req)
-		cancel()
-		if err != nil {
-			return false, p.Name + ": " + err.Error()
-		}
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return false, fmt.Sprintf("%s: HTTP %d", p.Name, resp.StatusCode)
-		}
+// Probe runs a pod's snooze/probe annotation ("http://:8080/v1/chat/completions"; the pod IP is
+// filled in), a 1-token generation. Without one it passes.
+func (k *Kube) Probe(ctx context.Context, p *corev1.Pod) (bool, string) {
+	url := p.Annotations[annoProbe]
+	if url == "" || p.DeletionTimestamp != nil {
+		return true, ""
+	}
+	if p.Status.PodIP == "" {
+		return false, p.Name + ": no pod IP"
+	}
+	url = strings.Replace(url, "://:", "://"+p.Status.PodIP+":", 1)
+	ctx, cancel := context.WithTimeout(ctx, k.cfg.ProbeTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(k.cfg.ProbeBody))
+	if err != nil {
+		return false, p.Name + ": " + err.Error()
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return false, p.Name + ": " + err.Error()
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Sprintf("%s: HTTP %d", p.Name, resp.StatusCode)
 	}
 	return true, ""
 }

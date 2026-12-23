@@ -1,5 +1,5 @@
-// Command snooze-controller suspends idle Kubernetes nodes to RAM and wakes them with
-// Wake-on-LAN on the next request. See docs/architecture.md.
+// Command snooze-controller keeps machines awake while a wake request names them and
+// suspends them to RAM when none does. See docs/architecture.md.
 package main
 
 import (
@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -34,10 +35,11 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	c, err := controller.New(cfg, cs)
+	dyn, err := dynamic.NewForConfig(rc)
 	if err != nil {
 		log.Fatal(err)
 	}
+	c := controller.New(cfg, cs, dyn)
 
 	srv := &http.Server{Addr: cfg.Listen, Handler: c.Handler(), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
@@ -48,7 +50,7 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	log.Printf("snooze-controller listening on %s, tick %s, idle default %s", cfg.Listen, cfg.Tick, cfg.DefaultAfter)
+	log.Printf("snooze-controller listening on %s, tick %s", cfg.Listen, cfg.Tick)
 	c.Run(ctx)
 	shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

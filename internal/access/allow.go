@@ -1,5 +1,4 @@
-// Package access decides who may talk to the controller: callers on its own host (the source
-// allowlist) and, for requests Traefik forwards, which API key they carry.
+// Package access decides who may talk to the controller: callers on its own host.
 //
 // The controller runs on the host network so its wake packets reach the LAN, which also puts its
 // port on every interface of the host. Only callers on the host itself may use it: the host's own

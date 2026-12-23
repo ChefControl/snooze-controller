@@ -19,14 +19,6 @@
       "propertyNames": {"pattern": "^SNOOZE_[A-Z_]+$"},
       "additionalProperties": {"type": ["string", "number", "boolean"]}
     },
-    "auth": {
-      "type": "object",
-      "properties": {
-        "existingSecret": {"type": "string"},
-        "mode": {"enum": ["enforce", "log"]}
-      },
-      "additionalProperties": false
-    },
     "traefik": {
       "type": "object",
       "properties": {

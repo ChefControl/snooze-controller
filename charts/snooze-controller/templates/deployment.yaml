@@ -1,6 +1,3 @@
-{{- if not (has .Values.auth.mode (list "enforce" "log")) }}
-{{- fail "auth.mode must be enforce or log" }}
-{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -48,13 +45,3 @@ spec:
               path: /healthz
               port: {{ .Values.port }}
           resources: {{- toYaml .Values.resources | nindent 12 }}
-          {{- with .Values.auth.existingSecret }}
-          volumeMounts:
-            - name: api-keys
-              mountPath: /etc/snooze/keys
-              readOnly: true
-      volumes:
-        - name: api-keys
-          secret:
-            secretName: {{ . }}
-          {{- end }}
