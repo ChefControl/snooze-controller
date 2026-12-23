@@ -71,7 +71,6 @@ Set these under `config:` in the chart's values. The defaults suit most setups.
 | `SNOOZE_RECOVERY` | `2m` | A snoozing machine that still answers this long after its suspend job is awake |
 | `SNOOZE_OFFLINE` | `1m` | An awake machine that is silent for this long is marked `snoozing` |
 | `SNOOZE_LEASE_FRESHNESS` | `25s` | A machine answers if its kubelet reported within this time |
-| `SNOOZE_JOB_IMAGE` | `docker.io/library/alpine:3.22` | Image of the suspend job. Needs `nsenter` |
 | **Activator and relay** | | |
 | `SNOOZE_REPORT` | `10s` | Time between two reports. Keep it well under 30 seconds |
 | `SNOOZE_CHECK` | `500ms` | How often they look whether there is something to do |
@@ -82,7 +81,7 @@ Set these under `config:` in the chart's values. The defaults suit most setups.
 | `SNOOZE_BROADCAST` | every network of the node | Comma-separated addresses to send wake signals to |
 | `SNOOZE_RESEND` | `5s` | Time between two wake signals |
 
-The chart sets `SNOOZE_NAMESPACE`, `SNOOZE_LISTEN`, `SNOOZE_ACTIVATOR_LISTEN`, `SNOOZE_IMAGE`, `SNOOZE_NODE`
+The chart sets `SNOOZE_NAMESPACE`, `SNOOZE_LISTEN`, `SNOOZE_ACTIVATOR_LISTEN`, `SNOOZE_NODE_IMAGE`, `SNOOZE_NODE`
 and `SNOOZE_POD` itself. Settings of version 0.3 that no longer do anything are named in the controller's
 log when it starts.
 

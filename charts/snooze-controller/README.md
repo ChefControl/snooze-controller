@@ -16,7 +16,8 @@ helm install snooze-controller oci://ghcr.io/chefcontrol/charts/snooze-controlle
 | Value | Default | Meaning |
 | --- | --- | --- |
 | `nodeSelector` | `{}` | Put the controller and the activator on an always-on node |
-| `image.digest` | `""` | Pin the image (`sha256:…`); wins over `image.tag` |
+| `image.digest` | `""` | Pin the image of the controller, activator and relay (`sha256:…`); wins over `image.tag` |
+| `nodeImage.digest` | `""` | Pin the image for the jobs on the machines that sleep; wins over `nodeImage.tag`, which defaults to `image.tag` |
 | `config` | `{}` | Any `SNOOZE_*` setting, see [configuration](../../docs/configuration.md#settings) |
 | `policyEditor.create` | `true` | The ClusterRole `snooze-policy-editor`, to bind to people who write policies |
 | `policyEditor.aggregate` | `false` | Add it to Kubernetes' `admin` and `edit` roles |

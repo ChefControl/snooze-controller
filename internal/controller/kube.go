@@ -212,16 +212,16 @@ func (k *Kube) ownJob(name, node string, spec corev1.PodSpec) *batchv1.Job {
 // evicted and replaced while the node sleeps. It ignores inhibitors, and so logins: only a wake
 // request keeps a machine awake.
 func (k *Kube) suspendJob(node string) *batchv1.Job {
-	zero, yes, limit, noGrace := int32(0), true, int64(40), int64(0)
+	zero, yes, limit, noGrace, root := int32(0), true, int64(40), int64(0), int64(0)
 	j := k.ownJob(jobName(node), node, corev1.PodSpec{
 		HostPID:                       true,
 		TerminationGracePeriodSeconds: &noGrace,
 		Containers: []corev1.Container{{
 			Name:            "suspend",
-			Image:           k.cfg.JobImage,
+			Image:           k.cfg.NodeImage,
 			ImagePullPolicy: corev1.PullIfNotPresent,
 			Command:         []string{"nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "systemctl", "suspend", "--check-inhibitors=no"},
-			SecurityContext: &corev1.SecurityContext{Privileged: &yes},
+			SecurityContext: &corev1.SecurityContext{Privileged: &yes, RunAsUser: &root}, // the image's own user isn't root
 		}},
 	})
 	// Too late is worse than not at all: after the settle time (45 s) a wake may count, so it must not

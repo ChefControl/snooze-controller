@@ -198,3 +198,17 @@ func TestRelayGoesAway(t *testing.T) {
 	w.run(5 * time.Second)
 	w.want(Waking, "the relay is back again")
 }
+
+// Both jobs run from the small image, so that a machine that sleeps needs no other one. That image has a
+// user without rights, and suspending needs root.
+func TestJobsOnTheMachineUseTheNodeImage(t *testing.T) {
+	k := &Kube{cfg: Config{NodeImage: "node:1"}}
+	for name, j := range map[string]*batchv1.Job{"suspend": k.suspendJob("gpu"), "lookup": k.lookupJob("gpu", "one")} {
+		if got := j.Spec.Template.Spec.Containers[0].Image; got != "node:1" {
+			t.Errorf("%s runs from %q", name, got)
+		}
+	}
+	if s := k.suspendJob("gpu").Spec.Template.Spec.Containers[0].SecurityContext; !*s.Privileged || s.RunAsUser == nil || *s.RunAsUser != 0 {
+		t.Errorf("suspend: %+v", s)
+	}
+}

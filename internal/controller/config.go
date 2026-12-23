@@ -20,8 +20,7 @@ type Config struct {
 	Listen         string
 	Tick           time.Duration
 	Timing         Timing
-	JobImage       string // for the suspend job
-	Image          string // snooze's own, for the MAC lookup job
+	NodeImage      string // for the jobs that run on a machine: suspend and MAC lookup
 	LeaseFreshness time.Duration
 }
 
@@ -37,6 +36,7 @@ var Dropped = map[string]string{
 	"SNOOZE_ALLOW_CIDRS":     "nothing calls the controller any more",
 	"SNOOZE_KEYS_DIR":        "API keys are no longer checked",
 	"SNOOZE_AUTH_MODE":       "API keys are no longer checked",
+	"SNOOZE_JOB_IMAGE":       "the suspend job runs from the chart's nodeImage",
 }
 
 func LoadConfig() Config {
@@ -52,8 +52,7 @@ func LoadConfig() Config {
 			Recovery: boot.EnvDur("SNOOZE_RECOVERY", "2m"),
 			Offline:  boot.EnvDur("SNOOZE_OFFLINE", "1m"),
 		},
-		JobImage:       boot.Env("SNOOZE_JOB_IMAGE", "docker.io/library/alpine:3.22"),
-		Image:          boot.Env("SNOOZE_IMAGE", "ghcr.io/chefcontrol/snooze-controller:latest"),
+		NodeImage:      boot.Env("SNOOZE_NODE_IMAGE", "ghcr.io/chefcontrol/snooze-node:latest"),
 		LeaseFreshness: boot.EnvDur("SNOOZE_LEASE_FRESHNESS", "25s"),
 	}
 }

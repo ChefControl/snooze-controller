@@ -86,7 +86,7 @@ func startController(t *testing.T) (stop func()) {
 	t.Helper()
 	cs, dyn := clients(t, as("snooze-controller"))
 	c := controller.New(controller.Config{Namespace: system, Tick: 100 * time.Millisecond, Timing: fast,
-		JobImage: "suspend", Image: "snooze", LeaseFreshness: time.Second}, cs, dyn.Dynamic)
+		NodeImage: "snooze-node", LeaseFreshness: time.Second}, cs, dyn.Dynamic)
 	return background(t, c.Run)
 }
 

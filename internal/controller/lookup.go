@@ -115,7 +115,7 @@ func (k *Kube) lookupJob(node, boot string) *batchv1.Job {
 		HostNetwork: true,
 		Containers: []corev1.Container{{
 			Name:            "lookup",
-			Image:           k.cfg.Image,
+			Image:           k.cfg.NodeImage,
 			ImagePullPolicy: corev1.PullIfNotPresent,
 			Command:         []string{"/snooze-lookup"},
 			SecurityContext: &corev1.SecurityContext{RunAsNonRoot: &yes, RunAsUser: &user, AllowPrivilegeEscalation: &no, ReadOnlyRootFilesystem: &yes,
