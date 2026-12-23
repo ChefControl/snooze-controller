@@ -91,6 +91,7 @@ func LoadConfig() Config {
 			Settle:   envDur("SNOOZE_SETTLE", "45s"),
 			Deadline: envDur("SNOOZE_DEADLINE", "3m"),
 			Recovery: envDur("SNOOZE_RECOVERY", "2m"),
+			Offline:  envDur("SNOOZE_OFFLINE", "1m"),
 		},
 		Broadcasts:     split(env("SNOOZE_BROADCAST", "255.255.255.255")),
 		MetricsURL:     env("SNOOZE_TRAEFIK_METRICS", "http://traefik-metrics.kube-system.svc.cluster.local:9100/metrics"),

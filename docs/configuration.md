@@ -34,6 +34,7 @@ The chart sets these from `config:` in its values; `SNOOZE_NAMESPACE`, `SNOOZE_L
 | `SNOOZE_SETTLE` | `45s` | Minimum age of the suspend Job before a wake can complete |
 | `SNOOZE_DEADLINE` | `3m` | Waking gives up after this |
 | `SNOOZE_RECOVERY` | `2m` | A snoozing node still answering this long after its Job was created goes back to awake |
+| `SNOOZE_OFFLINE` | `1m` | An awake node that stops answering for this long is set to `snoozing`, so a request can wake it |
 | `SNOOZE_LEASE_FRESHNESS` | `25s` | A node is answering only if its kubelet Lease is newer than this |
 | `SNOOZE_TRAEFIK_METRICS` | `http://traefik-metrics.kube-system.svc.cluster.local:9100/metrics` | Traefik's Prometheus endpoint |
 | `SNOOZE_ENTRYPOINT` | `snooze` | Entrypoint whose open connections count as activity |

@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-var tm = Timing{Settle: 45 * time.Second, Deadline: 3 * time.Minute, Recovery: 2 * time.Minute}
+var tm = Timing{Settle: 45 * time.Second, Deadline: 3 * time.Minute, Recovery: 2 * time.Minute, Offline: time.Minute}
 var t0 = time.Date(2026, 12, 12, 3, 0, 0, 0, time.UTC)
 
 func awakeIdle() Observation {
@@ -23,7 +23,11 @@ func TestAwake(t *testing.T) {
 		{"recent activity", func(o *Observation) { o.LastActivity = t0.Add(-5 * time.Minute) }, None},
 		{"open connection", func(o *Observation) { o.OpenConns = 1 }, None},
 		{"switched off", func(o *Observation) { o.Enabled = false }, None},
-		{"not ready (Windows)", func(o *Observation) { o.NodeAnswering = false }, None},
+		{"silent briefly (reboot)", func(o *Observation) { o.NodeAnswering, o.SilentFor = false, 59*time.Second }, None},
+		{"silent too long (powered off, Windows)", func(o *Observation) { o.NodeAnswering, o.SilentFor = false, time.Minute }, MarkSnoozing},
+		{"powered off while switched off", func(o *Observation) {
+			o.Enabled, o.NodeAnswering, o.SilentFor = false, false, time.Minute
+		}, MarkSnoozing},
 		{"stay-awake window", func(o *Observation) { o.InStayAwake = true }, None},
 		{"job running", func(o *Observation) { o.OtherJobsRunning = 1 }, None},
 		{"metrics down", func(o *Observation) { o.MetricsOK = false }, None},

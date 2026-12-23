@@ -6,7 +6,7 @@ Commands assume the release is in `snooze-system`, and `NODE` is the node that s
 
 ```bash
 kubectl get nodes -L snooze/enabled,snooze/state                 # state per node
-kubectl get events -A --field-selector involvedObject.kind=Node  # Snoozing, Waking, Awake, SnoozeWakeFailed, SnoozeRepaired
+kubectl get events -A --field-selector involvedObject.kind=Node  # Snoozing, Waking, Awake, SnoozeWakeFailed, SnoozeRepaired, SnoozeStateMismatch
 kubectl -n snooze-system logs deploy/snooze-controller           # every transition, with the reason
 ```
 
@@ -61,7 +61,8 @@ it in its database, which then overrides its environment, so update it there as 
 | Never goes to sleep | A connection stays open on the entrypoint, a `snooze/stay-awake` window applies, another Job runs on the node, or Traefik's metrics can't be read | The controller logs; `traefik_open_connections` in Traefik's metrics |
 | Clients get 401 | Missing or wrong key, or a client still sends an old one it saved | `grep refused` in the logs shows the path and user agent; the metrics show which key names are accepted |
 | Clients get 503 at once | A no-wake path (`/v1/models`, `/health`) while the node sleeps: expected | Send a real request to wake it |
-| Event `SnoozeRepaired` or `SnoozeStateMismatch` | Something set `snooze/state=awake` while the node was snoozing, typically node labels re-applied by the node's agent at boot (k3s `node-label`, kubelet `--node-labels`) | Remove the `snooze/*` labels from the agent's configuration and set them with `kubectl label` |
+| Event `SnoozeStateMismatch`, "not answering for …" | The node was powered off, crashed or lost its network while awake | Nothing to fix in the controller: the next request sends wake packets. Waking from a full power-off needs Wake-on-LAN from S5 enabled in firmware |
+| Event `SnoozeRepaired`, or `SnoozeStateMismatch` with "never undone" | Something set `snooze/state=awake` while the node was snoozing, typically node labels re-applied by the node's agent at boot (k3s `node-label`, kubelet `--node-labels`) | Remove the `snooze/*` labels from the agent's configuration and set them with `kubectl label` |
 | Wake fails (`SnoozeWakeFailed`) | Wrong `snooze/mac`, a broadcast address that doesn't reach the node's LAN, or Wake-on-LAN disabled in firmware or on the NIC | `snooze/mac` on the node, `SNOOZE_BROADCAST`, the NIC's Wake-on-LAN setting (`ethtool <nic>` shows `Wake-on: g`) |
 | Wakes, but requests time out | The workload takes longer than `snooze-hold` waits (150 s), or its probe fails | Raise `traefik.hold.timeout`; check the probe URL in `snooze/probe` |
 | Pods were evicted while it slept | The workload lacks the `NoExecute` tolerations | [What a workload needs](architecture.md#what-a-workload-needs) |

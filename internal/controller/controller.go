@@ -24,12 +24,14 @@ import (
 func logf(format string, a ...any) { log.Printf(format, a...) }
 
 // nodeMem is what the controller keeps in memory per node. Losing it on restart is safe:
-// LastActivity restarts at "now" (delays a snooze) and a lost wake wish is re-sent by the next request.
+// LastActivity restarts at "now" (delays a snooze), a lost wake wish is re-sent by the next request, and
+// SilentSince starts over, so Leases that went stale while the API was down don't count against a node.
 type nodeMem struct {
 	State        State
 	LastActivity time.Time
 	WakeAt       time.Time
 	LastPacket   time.Time
+	SilentSince  time.Time // first tick that found the node not answering; zero while it answers
 	MAC          string
 }
 
@@ -139,6 +141,16 @@ func (c *Controller) reconcile(ctx context.Context, n *corev1.Node, open int, me
 		o.JobCreated = job.CreationTimestamp.Time
 	}
 	o.NodeAnswering = c.kube.Answering(ctx, n, now)
+	c.mu.Lock()
+	if o.NodeAnswering {
+		m.SilentSince = time.Time{}
+	} else {
+		if m.SilentSince.IsZero() {
+			m.SilentSince = now
+		}
+		o.SilentFor = now.Sub(m.SilentSince)
+	}
+	c.mu.Unlock()
 	probeMsg := ""
 	if NeedsProbe(o, c.cfg.Timing) {
 		o.ProbeOK, probeMsg = c.kube.Probe(ctx, pods)
@@ -173,12 +185,20 @@ func (c *Controller) reconcile(ctx context.Context, n *corev1.Node, open int, me
 		return nil
 	case MarkSnoozing:
 		// Hand it back to the state machine: a request wakes it, and it recovers once it answers.
+		// The gates close so no request reaches its pods before the probe passes. It is not cordoned:
+		// nothing was suspended here, and Kubernetes already taints a node that is down.
 		if err := c.kube.SetState(ctx, n.Name, Snoozing, now); err != nil {
 			return err
 		}
 		c.setMem(n.Name, Snoozing)
-		c.kube.Event(ctx, n, corev1.EventTypeWarning, "SnoozeStateMismatch",
-			"Labelled awake, but not answering and its snooze was never undone; treating it as snoozing")
+		if _, err := c.kube.SetGates(ctx, pods, false, now); err != nil {
+			return err
+		}
+		msg := fmt.Sprintf("Labelled awake, but not answering for %s; treating it as snoozing", o.SilentFor.Round(time.Second))
+		if o.JobExists || o.Marked {
+			msg = "Labelled awake, but not answering and its snooze was never undone; treating it as snoozing"
+		}
+		c.kube.Event(ctx, n, corev1.EventTypeWarning, "SnoozeStateMismatch", msg)
 		return nil
 	case StartSnooze:
 		return c.startSnooze(ctx, n, pods, now)

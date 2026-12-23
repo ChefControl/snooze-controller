@@ -16,9 +16,10 @@ const (
 type Observation struct {
 	Now              time.Time
 	State            State
-	Since            time.Time // when the node entered State (annotation snooze/since)
-	Enabled          bool      // label snooze/enabled == "true"
-	NodeAnswering    bool      // Ready and its kubelet Lease renewed recently
+	Since            time.Time     // when the node entered State (annotation snooze/since)
+	Enabled          bool          // label snooze/enabled == "true"
+	NodeAnswering    bool          // Ready and its kubelet Lease renewed recently
+	SilentFor        time.Duration // how long the controller has seen it not answering; 0 while it answers
 	After            time.Duration
 	InStayAwake      bool
 	OtherJobsRunning int // Job pods on the node outside snooze-system
@@ -37,6 +38,7 @@ type Timing struct {
 	Settle   time.Duration // a wake counts only this long after the Snooze Job was created
 	Deadline time.Duration // waking gives up after this
 	Recovery time.Duration // a snoozing node still answering this long after its Job was created is awake
+	Offline  time.Duration // an awake node silent for this long is down, whatever its label says
 }
 
 type Action int
@@ -50,7 +52,7 @@ const (
 	Recover             // snoozing -> awake: the node never slept, or woke on its own
 	WakeFailed          // waking -> snoozing
 	Repair              // labelled awake and answering, but a snooze was never undone: undo it now
-	MarkSnoozing        // labelled awake but not answering, and a snooze was never undone: it is asleep
+	MarkSnoozing        // labelled awake but asleep or powered off: correct the label
 )
 
 func (a Action) String() string {
@@ -104,6 +106,11 @@ func Decide(o Observation, t Timing) Action {
 			if o.NodeAnswering {
 				return Repair
 			}
+			return MarkSnoozing
+		}
+		// Powered off, crashed or suspended by someone else. Short gaps (a reboot, a kubelet restart)
+		// are left alone; after that the label must say what is true, or no request would wake it.
+		if !o.NodeAnswering && o.SilentFor >= t.Offline {
 			return MarkSnoozing
 		}
 		if !o.Enabled || !o.NodeAnswering || o.InStayAwake || o.OtherJobsRunning > 0 || !o.MetricsOK || o.OpenConns > 0 {

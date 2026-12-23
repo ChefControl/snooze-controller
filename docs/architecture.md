@@ -131,11 +131,13 @@ stateDiagram-v2
   waking --> awake: probe OK
   waking --> snoozing: no answer in 3m
   snoozing --> awake: never slept
+  awake --> snoozing: silent for 1m
 ```
 
 | Transition | When | Setting |
 | --- | --- | --- |
 | awake → snoozing | Idle long enough and nothing holds it awake (see above). | `snooze/after`, `SNOOZE_DEFAULT_AFTER` (20m) |
+| awake → snoozing | It stopped answering without being suspended: powered off, crashed, or booted into another OS. Event `SnoozeStateMismatch`; the next request wakes it. | `SNOOZE_OFFLINE` (1m) |
 | snoozing → waking | An accepted request arrived after the node went to sleep. | |
 | waking → awake | The node answers, its Job is old enough that it really slept, and the probe returns 200. | `SNOOZE_SETTLE` (45s) |
 | waking → snoozing | No success in time. Event `SnoozeWakeFailed`; the next request tries again. | `SNOOZE_DEADLINE` (3m) |
@@ -143,7 +145,13 @@ stateDiagram-v2
 
 Every state has a way back to awake, and a missing or unknown label counts as awake.
 
-The controller also checks that `awake` is true. If the label says `awake` while the Snooze Job or
+The controller also checks on every pass that `awake` is true. A node that stops answering for
+`SNOOZE_OFFLINE` is set to `snoozing` and its readiness gates close. It is not cordoned, since
+nothing was suspended and Kubernetes already taints a node that is down. If it comes back by itself,
+it returns to `awake` once the probe passes. The time is counted from when this controller first saw
+it silent, so restarting the controller or the API server doesn't mark a healthy node.
+
+If the label says `awake` while the Snooze Job or
 the `MaintenanceInProgress` condition is still there, something changed the label behind its back,
 for example a node agent re-applying labels at boot. A node that answers is then repaired with the
 same steps as a wake (event `SnoozeRepaired`). One that doesn't is set back to `snoozing`, so a
