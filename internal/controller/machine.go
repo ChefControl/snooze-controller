@@ -37,6 +37,8 @@ type Observation struct {
 	BlockedFor time.Duration
 	JobExists  bool
 	JobCreated time.Time
+	Slept      bool // it was seen silent since it was told to suspend
+	Suspends   int  // how often in a row it was told to suspend and kept running
 	Marked     bool // MaintenanceInProgress=True: the controller's own sign that it suspended the machine
 }
 
@@ -44,7 +46,7 @@ type Observation struct {
 type Timing struct {
 	Grace    time.Duration // a machine sleeps after this long without a wake request
 	Block    time.Duration // new work is held off for at least this long before the last checks
-	Settle   time.Duration // a wake counts only this long after the Snooze Job was created
+	Settle   time.Duration // a wake counts only if the machine reported this long after the Snooze Job was created
 	Deadline time.Duration // waking gives up after this
 	Recovery time.Duration // a snoozing machine still answering this long after its Job was created is awake
 	Offline  time.Duration // an awake machine silent for this long is down, whatever its label says
@@ -83,8 +85,8 @@ func Decide(o Observation, t Timing) Action {
 		return None
 	case Waking:
 		// It must have reported in since the wake began: a Lease from just before it slept looks
-		// fresh too. And its Job must be old enough that it isn't still on its way to sleep.
-		if o.Answering && o.LastSeen.After(o.Since) && (!o.JobExists || o.Now.Sub(o.JobCreated) >= t.Settle) {
+		// fresh too. And that report must be later than its Job can still have suspended it.
+		if o.Answering && o.LastSeen.After(o.Since) && (!o.JobExists || o.LastSeen.Sub(o.JobCreated) >= t.Settle) {
 			return FinishWake
 		}
 		if o.Now.Sub(o.Since) >= t.Deadline {
@@ -116,14 +118,14 @@ func Decide(o Observation, t Timing) Action {
 			return Unblock
 		case o.Blocked && o.BlockedFor >= t.Block:
 			return StartSnooze // everything was asked again since the block, and nothing turned up
-		case !o.Blocked && free && o.QuietFor >= t.Grace:
+		case !o.Blocked && free && o.QuietFor >= max(t.Grace, backoff(o.Suspends)):
 			return Block
 		}
 		return None
 	}
 }
 
-// backoff is the pause after the nth failed wake in a row: 2, 4, 8 minutes and so on, up to an hour.
+// backoff is the pause after the nth failed wake or suspend in a row: 2, 4, 8 minutes and so on, up to an hour.
 func backoff(failures int) time.Duration {
 	if failures <= 0 {
 		return 0

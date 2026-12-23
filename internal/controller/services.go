@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -36,15 +37,14 @@ func (c *Controller) syncServices(ctx context.Context, policies []api.WakePolicy
 	if err != nil {
 		return fmt.Errorf("list endpoint slices: %w", err)
 	}
-	ours, used := map[string]*discoveryv1.EndpointSlice{}, map[int32]bool{}
+	ours := map[string]*discoveryv1.EndpointSlice{}
 	for i := range slicesList.Items {
 		s := &slicesList.Items[i]
 		ours[s.Namespace+"/"+s.Labels[discoveryv1.LabelServiceName]] = s
-		for _, p := range s.Ports {
-			if p.Port != nil {
-				used[*p.Port] = true
-			}
-		}
+	}
+	table, err := c.kube.readPorts(ctx)
+	if err != nil {
+		return err
 	}
 	activator, err := c.activatorEndpoints(ctx)
 	if err != nil {
@@ -64,7 +64,7 @@ func (c *Controller) syncServices(ctx context.Context, policies []api.WakePolicy
 			c.warnPolicy(ctx, p, "another policy already manages service "+p.Spec.Service)
 			continue
 		}
-		problem, ok, err := c.manage(ctx, p, ours[key], used, activator)
+		problem, ok, err := c.manage(ctx, p, ours[key], table, activator)
 		managed[key] = ok || err != nil
 		if err != nil {
 			errs = append(errs, fmt.Errorf("service %s: %w", key, err)) // the others go on
@@ -72,7 +72,15 @@ func (c *Controller) syncServices(ctx context.Context, policies []api.WakePolicy
 		}
 		c.warnPolicy(ctx, p, problem)
 	}
-	return errors.Join(append(errs, c.release(ctx, managed, ours))...)
+	failed, err := c.release(ctx, managed, ours)
+	errs = append(errs, err)
+	// A service that couldn't be given back still leads to the activator, so it keeps its ports.
+	before := len(table.ports)
+	maps.DeleteFunc(table.ports, func(key string, _ map[string]api.Port) bool { return !managed[key] && !failed[key] })
+	if len(table.ports) != before {
+		errs = append(errs, c.kube.writePorts(ctx, table))
+	}
+	return errors.Join(errs...)
 }
 
 // activatorEndpoints lists the addresses of the activator that can take traffic.
@@ -108,7 +116,7 @@ func podReady(p *corev1.Pod) bool {
 //
 // The order matters: the mark and the old selector are saved first, so wherever this stops, release
 // finds the service and can undo it.
-func (c *Controller) manage(ctx context.Context, p *api.WakePolicy, slice *discoveryv1.EndpointSlice, used map[int32]bool, activator []discoveryv1.Endpoint) (problem string, ok bool, err error) {
+func (c *Controller) manage(ctx context.Context, p *api.WakePolicy, slice *discoveryv1.EndpointSlice, table *portTable, activator []discoveryv1.Endpoint) (problem string, ok bool, err error) {
 	services := c.kube.c.CoreV1().Services(p.Namespace)
 	svc, err := services.Get(ctx, p.Spec.Service, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
@@ -138,7 +146,7 @@ func (c *Controller) manage(ctx context.Context, p *api.WakePolicy, slice *disco
 		saved["labels"] = map[string]string{labelManaged: "true"}
 	}
 	if len(saved) > 0 {
-		if err := c.patchService(ctx, svc, map[string]any{"metadata": saved}); err != nil {
+		if err := c.patchService(ctx, svc, saved, nil); err != nil {
 			return "", true, err
 		}
 	}
@@ -148,11 +156,18 @@ func (c *Controller) manage(ctx context.Context, p *api.WakePolicy, slice *disco
 	if len(activator) == 0 && slice == nil {
 		return "the activator isn't ready, so the service still leads to its pods directly", true, nil
 	}
-	if err := c.activatorSlice(ctx, svc, slice, used, activator); err != nil {
+	changed, err := table.assign(svc)
+	if err == nil && changed { // before anything leads there
+		err = c.kube.writePorts(ctx, table)
+	}
+	if err != nil {
+		return "", true, err
+	}
+	if err := c.activatorSlice(ctx, svc, slice, table.ports[svc.Namespace+"/"+svc.Name], activator); err != nil {
 		return "", true, err
 	}
 	if len(svc.Spec.Selector) > 0 {
-		if err := c.patchService(ctx, svc, map[string]any{"spec": map[string]any{"selector": nil}}); err != nil {
+		if err := c.patchService(ctx, svc, map[string]any{}, map[string]any{"selector": nil}); err != nil {
 			return "", true, err
 		}
 		logf("service %s/%s now leads to the activator", svc.Namespace, svc.Name)
@@ -180,12 +195,24 @@ func unmanageable(svc *corev1.Service, direct []discoveryv1.EndpointSlice) strin
 	return ""
 }
 
-func (c *Controller) patchService(ctx context.Context, svc *corev1.Service, patch map[string]any) error {
+// patchService changes a service, but only as it was read. If somebody changed it since, for instance
+// its selector, that is a conflict, and the next pass starts from what it is now.
+func (c *Controller) patchService(ctx context.Context, svc *corev1.Service, meta, spec map[string]any) error {
+	if svc.ResourceVersion != "" {
+		meta["resourceVersion"] = svc.ResourceVersion
+	}
+	patch := map[string]any{"metadata": meta}
+	if spec != nil {
+		patch["spec"] = spec
+	}
 	body, err := json.Marshal(patch)
 	if err != nil {
 		return err
 	}
-	_, err = c.kube.c.CoreV1().Services(svc.Namespace).Patch(ctx, svc.Name, types.MergePatchType, body, metav1.PatchOptions{})
+	now, err := c.kube.c.CoreV1().Services(svc.Namespace).Patch(ctx, svc.Name, types.MergePatchType, body, metav1.PatchOptions{})
+	if err == nil {
+		svc.ResourceVersion = now.ResourceVersion
+	}
 	return err
 }
 
@@ -224,17 +251,88 @@ func (c *Controller) internalService(ctx context.Context, p *api.WakePolicy, svc
 	return "", err
 }
 
-// activatorSlice points the service at the activator. The slice is also where the activator reads
-// which port it has to listen on for which service, so a port keeps its number once it has one.
-func (c *Controller) activatorSlice(ctx context.Context, svc *corev1.Service, have *discoveryv1.EndpointSlice, used map[int32]bool, activator []discoveryv1.Endpoint) error {
-	number := map[string]int32{}
-	if have != nil {
-		for _, p := range have.Ports {
-			if p.Name != nil && p.Port != nil {
-				number[*p.Name] = *p.Port
-			}
+// portTable is the ConfigMap that says which port of the activator belongs to which service. The
+// activator goes only by this. The EndpointSlices say the same to Kubernetes, but whoever owns a
+// namespace may be able to change the ones there.
+type portTable struct {
+	cm    *corev1.ConfigMap
+	ports api.Ports
+}
+
+func (k *Kube) readPorts(ctx context.Context) (*portTable, error) {
+	cm, err := k.c.CoreV1().ConfigMaps(k.cfg.Namespace).Get(ctx, api.PortsMap, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return &portTable{ports: api.Ports{}}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the activator's ports: %w", err)
+	}
+	ports, err := api.ReadPorts(cm)
+	if err != nil {
+		logf("%v: handing out new ports", err)
+	}
+	return &portTable{cm: cm, ports: ports}, nil
+}
+
+func (k *Kube) writePorts(ctx context.Context, t *portTable) error {
+	cms := k.c.CoreV1().ConfigMaps(k.cfg.Namespace)
+	var cm *corev1.ConfigMap
+	var err error
+	if t.cm == nil {
+		cm, err = cms.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: api.PortsMap}, Data: t.ports.Data()}, metav1.CreateOptions{})
+	} else {
+		t.cm.Data = t.ports.Data()
+		cm, err = cms.Update(ctx, t.cm, metav1.UpdateOptions{})
+	}
+	if err != nil {
+		return fmt.Errorf("write the activator's ports: %w", err)
+	}
+	t.cm = cm
+	return nil
+}
+
+// assign gives each port of the service a port of the activator. Once it has one, it keeps it.
+func (t *portTable) assign(svc *corev1.Service) (changed bool, err error) {
+	key := svc.Namespace + "/" + svc.Name
+	used := map[int32]bool{}
+	for other, ports := range t.ports {
+		for _, p := range ports {
+			used[p.Number] = used[p.Number] || other != key
 		}
 	}
+	have, want := t.ports[key], map[string]api.Port{}
+	for _, port := range svc.Spec.Ports {
+		p := api.Port{Number: have[port.Name].Number}
+		if port.AppProtocol != nil {
+			p.AppProtocol = *port.AppProtocol
+		}
+		if p.Number < firstPort || p.Number > lastPort || used[p.Number] {
+			p.Number = 0
+		}
+		used[p.Number] = true
+		want[port.Name] = p
+	}
+	for _, port := range svc.Spec.Ports {
+		p := want[port.Name]
+		if p.Number != 0 {
+			continue
+		}
+		for p.Number = firstPort; used[p.Number]; p.Number++ {
+		}
+		if p.Number > lastPort {
+			return false, errors.New("no port is left on the activator")
+		}
+		used[p.Number], want[port.Name] = true, p
+	}
+	if maps.Equal(have, want) {
+		return false, nil
+	}
+	t.ports[key] = want
+	return true, nil
+}
+
+// activatorSlice points the service at the activator.
+func (c *Controller) activatorSlice(ctx context.Context, svc *corev1.Service, have *discoveryv1.EndpointSlice, ports map[string]api.Port, activator []discoveryv1.Endpoint) error {
 	want := &discoveryv1.EndpointSlice{
 		ObjectMeta: metav1.ObjectMeta{Name: svc.Name + "-activator", Namespace: svc.Namespace, OwnerReferences: ownedBy(svc),
 			Labels: map[string]string{discoveryv1.LabelServiceName: svc.Name, api.LabelManagedBy: api.ManagedBy}},
@@ -248,16 +346,7 @@ func (c *Controller) activatorSlice(ctx context.Context, svc *corev1.Service, ha
 	}
 	tcp := corev1.ProtocolTCP
 	for _, port := range svc.Spec.Ports {
-		n, ok := number[port.Name]
-		if !ok {
-			for n = firstPort; used[n]; n++ {
-			}
-			if n > lastPort {
-				return fmt.Errorf("no port is left on the activator")
-			}
-			used[n] = true
-		}
-		name := port.Name
+		name, n := port.Name, ports[port.Name].Number
 		want.Ports = append(want.Ports, discoveryv1.EndpointPort{Name: &name, Port: &n, Protocol: &tcp, AppProtocol: port.AppProtocol})
 	}
 	endpointSlices := c.kube.c.DiscoveryV1().EndpointSlices(svc.Namespace)
@@ -320,11 +409,16 @@ func (c *Controller) deleteSlice(ctx context.Context, s *discoveryv1.EndpointSli
 	return err
 }
 
-// release gives the services that no policy manages back to their pods, and clears away what is left.
-func (c *Controller) release(ctx context.Context, managed map[string]bool, ours map[string]*discoveryv1.EndpointSlice) error {
+// release gives the services that no policy manages back to their pods, and clears away what is left. It
+// says for which ones that failed.
+func (c *Controller) release(ctx context.Context, managed map[string]bool, ours map[string]*discoveryv1.EndpointSlice) (failed map[string]bool, err error) {
+	failed = map[string]bool{}
 	l, err := c.kube.c.CoreV1().Services("").List(ctx, metav1.ListOptions{LabelSelector: labelManaged})
 	if err != nil {
-		return fmt.Errorf("list managed services: %w", err)
+		for key := range ours { // nobody knows
+			failed[key] = true
+		}
+		return failed, fmt.Errorf("list managed services: %w", err)
 	}
 	internal := map[string]*corev1.Service{} // by the name of the service it belongs to
 	var back []*corev1.Service
@@ -332,7 +426,7 @@ func (c *Controller) release(ctx context.Context, managed map[string]bool, ours 
 		svc := &l.Items[i]
 		key := svc.Namespace + "/" + svc.Name
 		if svc.Labels[labelManaged] == "internal" {
-			key = strings.TrimSuffix(key, api.InternalService(""))
+			key = svc.Namespace + "/" + ownerOf(svc)
 			if !managed[key] {
 				internal[key] = svc
 			}
@@ -341,7 +435,6 @@ func (c *Controller) release(ctx context.Context, managed map[string]bool, ours 
 		}
 	}
 	var errs []error
-	failed := map[string]bool{}
 	for _, svc := range back { // first of all they lead to their pods again
 		key := svc.Namespace + "/" + svc.Name
 		if len(svc.Spec.Selector) > 0 {
@@ -353,7 +446,7 @@ func (c *Controller) release(ctx context.Context, managed map[string]bool, ours 
 				selector = in.Spec.Selector
 			}
 		}
-		if err := c.patchService(ctx, svc, map[string]any{"spec": map[string]any{"selector": selector}}); err != nil {
+		if err := c.patchService(ctx, svc, map[string]any{}, map[string]any{"selector": selector}); err != nil {
 			errs, failed[key] = append(errs, fmt.Errorf("give back service %s: %w", key, err)), true
 			continue
 		}
@@ -378,10 +471,21 @@ func (c *Controller) release(ctx context.Context, managed map[string]bool, ours 
 		if failed[svc.Namespace+"/"+svc.Name] {
 			continue
 		}
-		errs = append(errs, c.patchService(ctx, svc, map[string]any{"metadata": map[string]any{
-			"labels": map[string]any{labelManaged: nil}, "annotations": map[string]any{annoSelector: nil}}}))
+		errs = append(errs, c.patchService(ctx, svc, map[string]any{
+			"labels": map[string]any{labelManaged: nil}, "annotations": map[string]any{annoSelector: nil}}, nil))
 	}
-	return errors.Join(errs...)
+	return failed, errors.Join(errs...)
+}
+
+// ownerOf is the name of the service that an internal service belongs to. Its own name doesn't always
+// say: a long one is shortened.
+func ownerOf(internal *corev1.Service) string {
+	for _, o := range internal.OwnerReferences {
+		if o.Kind == "Service" {
+			return o.Name
+		}
+	}
+	return strings.TrimSuffix(internal.Name, api.InternalService(""))
 }
 
 func ownedBy(svc *corev1.Service) []metav1.OwnerReference {

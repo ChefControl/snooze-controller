@@ -18,8 +18,6 @@ const (
 	LabelManagedBy = "endpointslice.kubernetes.io/managed-by"
 	ManagedBy      = "snooze-controller"
 
-	ActivatorLease = "snooze-activator" // the activator's reports
-
 	StateAwake    = "awake"
 	StateSnoozing = "snoozing"
 	StateWaking   = "waking"

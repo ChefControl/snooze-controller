@@ -99,20 +99,25 @@ subjects:
     name: snooze-activator
     namespace: {{ .Release.Namespace }}
 ---
-# Its reports.
+# Its report, and the ports it has to listen on. These are ConfigMaps and not Leases, because the relays
+# can write Leases here, and a relay must not be able to say that a service is quiet.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: snooze-activator
   labels: {{- include "snooze.labels" . | nindent 4 }}
 rules:
-  - apiGroups: [coordination.k8s.io]
-    resources: [leases]
+  - apiGroups: [""]
+    resources: [configmaps]
     verbs: [create]
-  - apiGroups: [coordination.k8s.io]
-    resources: [leases]
+  - apiGroups: [""]
+    resources: [configmaps]
     resourceNames: [snooze-activator]
     verbs: [patch]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [snooze-ports]
+    verbs: [get, list, watch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

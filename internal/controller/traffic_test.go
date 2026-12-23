@@ -4,7 +4,6 @@ import (
 	"testing"
 	"time"
 
-	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -26,15 +25,12 @@ func (w *world) encoderService() {
 // report is the activator saying: everything until now is written down.
 func (w *world) report() {
 	w.t.Helper()
-	leases, now := w.cs.CoordinationV1().Leases("snooze-system"), metav1.NewMicroTime(w.now)
-	l, err := leases.Get(ctx, api.ActivatorLease, metav1.GetOptions{})
-	if err != nil {
-		l, err = leases.Create(ctx, &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: api.ActivatorLease}}, metav1.CreateOptions{})
+	maps := w.cs.CoreV1().ConfigMaps("snooze-system")
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: api.ReportMap}, Data: map[string]string{api.ReportKey: w.now.Format(time.RFC3339Nano)}}
+	if _, err := maps.Update(ctx, cm, metav1.UpdateOptions{}); err != nil {
+		_, err = maps.Create(ctx, cm, metav1.CreateOptions{})
 		check(w.t, err)
 	}
-	l.Spec.RenewTime = &now
-	_, err = leases.Update(ctx, l, metav1.UpdateOptions{})
-	check(w.t, err)
 }
 
 func (w *world) used() {

@@ -72,6 +72,9 @@ func probe(ctx context.Context, p *corev1.Pod, c corev1.Container, awakeSince ti
 	}
 	// A command inside the pod can't be run from outside. The kubelet runs it, but writes the result
 	// only when it changes. So: it changed since the wake, or there was time for it to change.
+	if !podReady(p) {
+		return errors.New("its probe command fails")
+	}
 	enough := time.Duration(max(rp.PeriodSeconds, 1)*max(rp.FailureThreshold, 1))*time.Second + timeout
 	if awakeSince.IsZero() || time.Since(awakeSince) >= enough {
 		return nil

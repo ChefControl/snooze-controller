@@ -2,8 +2,8 @@
 // machine behind it wakes up, and it knows when a service has gone quiet.
 //
 // It talks to the controller only through the cluster: it creates a wake request before it lets any
-// traffic through, writes on the request when the service was last used, and then renews its Lease.
-// The Lease vouches for everything up to that moment, so the controller ends a request only when the
+// traffic through, writes on the request when the service was last used, and then reports the time.
+// The report vouches for everything up to that moment, so the controller ends a request only when the
 // activator has said for the whole quiet time that nobody used the service.
 package activator
 
@@ -22,9 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
-	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -43,7 +41,7 @@ import (
 
 type Config struct {
 	Namespace   string
-	Name        string        // this pod, for the Lease
+	Name        string        // this pod, for the report
 	Bind        string        // address to listen on; empty: all
 	Hold        time.Duration // how long a connection is held while its machine wakes
 	ReportEvery time.Duration
@@ -59,6 +57,7 @@ type Activator struct {
 	nodes    corelisters.NodeLister
 	pods     corelisters.PodLister
 	slices   discoverylisters.EndpointSliceLister
+	config   corelisters.ConfigMapNamespaceLister
 	policies cache.GenericLister
 	requests cache.GenericLister
 
@@ -69,6 +68,8 @@ type Activator struct {
 	services map[string]*service // by namespace/name
 	ports    map[int32]*listener
 	flows    map[*flow]struct{}
+
+	spooled atomic.Int64 // bytes of request bodies in memory
 
 	beat atomic.Pointer[time.Time] // the time in the last report, whether or not it arrived
 }
@@ -88,6 +89,10 @@ func (a *Activator) Run(ctx context.Context) {
 	})
 	f := informers.NewSharedInformerFactoryWithOptions(a.kube, 0, strip)
 	a.nodes, a.pods, a.slices = f.Core().V1().Nodes().Lister(), f.Core().V1().Pods().Lister(), f.Discovery().V1().EndpointSlices().Lister()
+	// Only the one ConfigMap it may read.
+	cf := informers.NewSharedInformerFactoryWithOptions(a.kube, 0, strip, informers.WithNamespace(a.cfg.Namespace),
+		informers.WithTweakListOptions(func(o *metav1.ListOptions) { o.FieldSelector = "metadata.name=" + api.PortsMap }))
+	a.config = cf.Core().V1().ConfigMaps().Lister().ConfigMaps(a.cfg.Namespace)
 	df := dynamicinformer.NewDynamicSharedInformerFactory(a.api.Dynamic, 0)
 	a.policies, a.requests = df.ForResource(api.WakePolicies).Lister(), df.ForResource(api.WakeRequests).Lister()
 
@@ -99,7 +104,7 @@ func (a *Activator) Run(ctx context.Context) {
 		}
 	}
 	onChange := cache.ResourceEventHandlerFuncs{AddFunc: poke, UpdateFunc: func(_, o any) { poke(o) }, DeleteFunc: poke}
-	_, err1 := f.Discovery().V1().EndpointSlices().Informer().AddEventHandler(onChange)
+	_, err1 := cf.Core().V1().ConfigMaps().Informer().AddEventHandler(onChange)
 	_, err2 := df.ForResource(api.WakePolicies).Informer().AddEventHandler(onChange)
 	_, err3 := df.ForResource(api.WakeRequests).Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{DeleteFunc: a.requestGone})
 	if err := errors.Join(err1, err2, err3); err != nil {
@@ -107,8 +112,10 @@ func (a *Activator) Run(ctx context.Context) {
 		return
 	}
 	f.Start(ctx.Done())
+	cf.Start(ctx.Done())
 	df.Start(ctx.Done())
 	f.WaitForCacheSync(ctx.Done())
+	cf.WaitForCacheSync(ctx.Done())
 	df.WaitForCacheSync(ctx.Done())
 	if ctx.Err() != nil {
 		return
@@ -160,42 +167,55 @@ func (a *Activator) allPolicies() []api.WakePolicy {
 	return out
 }
 
+// allPorts is what the controller has handed out. It never takes that from the EndpointSlices, which the
+// owner of a namespace may be able to write: a wrong port there would lead to somebody else's service.
+func (a *Activator) allPorts() (api.Ports, error) {
+	cm, err := a.config.Get(api.PortsMap)
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return api.ReadPorts(cm)
+}
+
 // sync listens on the ports the controller has handed out, for the services that have a policy.
 func (a *Activator) sync() {
 	policies := a.allPolicies()
-	ours, _ := a.slices.List(labels.SelectorFromSet(labels.Set{api.LabelManagedBy: api.ManagedBy}))
+	ports, err := a.allPorts()
+	if err != nil {
+		log.Printf("%v: going on with the ports as they were", err)
+		return
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	keepPort, keepService := map[int32]bool{}, map[string]bool{}
-	for _, s := range ours {
-		name := s.Labels[discoveryv1.LabelServiceName]
-		p := api.PolicyFor(policies, s.Namespace, name)
+	for key, listeners := range ports {
+		namespace, name, _ := strings.Cut(key, "/")
+		p := api.PolicyFor(policies, namespace, name)
 		if p == nil {
 			continue
 		}
-		key := s.Namespace + "/" + name
 		keepService[key] = true
 		svc := a.services[key]
 		if svc == nil {
-			svc = newService(a, s.Namespace, name)
+			svc = newService(a, namespace, name)
 			a.services[key] = svc
 		}
 		svc.policy.Store(p)
-		for _, port := range s.Ports {
-			if port.Port == nil || port.Name == nil {
-				continue
-			}
-			n := *port.Port
+		for portName, port := range listeners {
+			n := port.Number
 			keepPort[n] = true
-			kind := kindOf(port)
+			kind := kindOf(portName, port.AppProtocol)
 			if l := a.ports[n]; l != nil {
-				if l.svc == svc && l.port == *port.Name && l.kind == kind {
+				if l.svc == svc && l.port == portName && l.kind == kind {
 					continue
 				}
 				l.close()
 				delete(a.ports, n)
 			}
-			l, err := a.listen(n, svc, *port.Name, kind)
+			l, err := a.listen(n, svc, portName, kind)
 			if err != nil {
 				log.Printf("listen for service %s: %v", key, err)
 				continue
@@ -279,16 +299,23 @@ func (a *Activator) report(ctx context.Context) error {
 			}
 		}
 	}
+	a.mu.Lock()
+	for f := range a.flows {
+		if f.waiting.Load() {
+			f.svc.usedOn(f.to.node, now)
+		}
+	}
+	a.mu.Unlock()
 	var errs []error
 	for _, s := range services {
-		if err := s.report(ctx, now); err != nil {
+		if err := errors.Join(s.report(ctx, now), s.reportOthers(ctx)); err != nil {
 			errs = append(errs, fmt.Errorf("service %s: %w", s.key(), err))
 		}
 	}
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}
-	return a.renew(ctx, now)
+	return a.vouch(ctx, now)
 }
 
 func (a *Activator) lastBeat() time.Time {
@@ -298,17 +325,16 @@ func (a *Activator) lastBeat() time.Time {
 	return time.Time{}
 }
 
-func (a *Activator) renew(ctx context.Context, now time.Time) error {
-	leases := a.kube.CoordinationV1().Leases(a.cfg.Namespace)
-	renew := metav1.NewMicroTime(now)
-	spec := coordinationv1.LeaseSpec{HolderIdentity: &a.cfg.Name, RenewTime: &renew}
-	body, err := json.Marshal(map[string]any{"spec": spec})
+func (a *Activator) vouch(ctx context.Context, now time.Time) error {
+	reports := a.kube.CoreV1().ConfigMaps(a.cfg.Namespace)
+	data := map[string]string{api.ReportKey: now.UTC().Format(time.RFC3339Nano), "by": a.cfg.Name}
+	body, err := json.Marshal(map[string]any{"data": data})
 	if err != nil {
 		return err
 	}
-	_, err = leases.Patch(ctx, api.ActivatorLease, types.MergePatchType, body, metav1.PatchOptions{})
+	_, err = reports.Patch(ctx, api.ReportMap, types.MergePatchType, body, metav1.PatchOptions{})
 	if apierrors.IsNotFound(err) {
-		_, err = leases.Create(ctx, &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: api.ActivatorLease}, Spec: spec}, metav1.CreateOptions{})
+		_, err = reports.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: api.ReportMap}, Data: data}, metav1.CreateOptions{})
 	}
 	return err
 }
@@ -352,6 +378,7 @@ func (a *Activator) serveMetrics(w http.ResponseWriter, _ *http.Request) {
 
 // flow is one caller's connection or request on its way to one pod.
 type flow struct {
+	svc       *service
 	to        backend
 	cancel    context.CancelCauseFunc
 	waiting   atomic.Bool // a web request that waits for its answer

@@ -7,14 +7,15 @@ import (
 	"snooze/controller/internal/api"
 )
 
-// jobReasons lists the jobs that need this machine: every unfinished one that names it, and, while it
-// is awake, every one that has a pod on it. Only the first kind wakes a machine. The second is only
-// protected once it is there, so other jobs never wake a machine by surprise.
+// jobReasons lists the jobs that need this machine: every unfinished one that names it or has a pod on
+// it. Other jobs never wake a machine by surprise, because Kubernetes places no pods on one that sleeps.
+// But a pod whose placing had already begun can arrive just as the machine is suspended. It would be
+// frozen, so it brings the machine back.
 func (c *Controller) jobReasons(n *corev1.Node, state State, jobs map[string]*batchv1.Job, pods []corev1.Pod) []api.Because {
 	var out []api.Because
-	here := jobPods(pods)
+	here := jobPods(pods, state == Awake)
 	for key, j := range jobs {
-		if c.unfinished(j) && (names(&j.Spec.Template.Spec, n) || state == Awake && here[key]) {
+		if c.unfinished(j) && (names(&j.Spec.Template.Spec, n) || here[key]) {
 			out = append(out, api.Because{Job: key})
 		}
 	}
@@ -30,7 +31,7 @@ func (c *Controller) jobEnded(key string, n *corev1.Node, jobs map[string]*batch
 	case !c.unfinished(j):
 		return "the job is over"
 	// Between two tries a job has no pod at all, and the next one may well come back here.
-	case !names(&j.Spec.Template.Spec, n) && !jobPods(pods)[key] && j.Status.Active > 0:
+	case !names(&j.Spec.Template.Spec, n) && !jobPods(pods, true)[key] && j.Status.Active > 0:
 		return "the job runs somewhere else"
 	}
 	return ""
@@ -50,11 +51,12 @@ func names(s *corev1.PodSpec, n *corev1.Node) bool {
 	return s.NodeName == n.Name || host != "" && (host == n.Labels[corev1.LabelHostname] || host == n.Name)
 }
 
-// jobPods lists the jobs with a live pod among pods, as namespace/name.
-func jobPods(pods []corev1.Pod) map[string]bool {
+// jobPods lists the jobs with a live pod among pods, as namespace/name. Pods that are being deleted only
+// count with leaving: on a machine that is down they stay listed, although their work goes on elsewhere.
+func jobPods(pods []corev1.Pod, leaving bool) map[string]bool {
 	out := map[string]bool{}
 	for _, p := range pods {
-		if p.Status.Phase != corev1.PodRunning && p.Status.Phase != corev1.PodPending {
+		if api.Over(&p) || p.DeletionTimestamp != nil && !leaving {
 			continue
 		}
 		for _, o := range p.OwnerReferences {

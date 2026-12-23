@@ -57,6 +57,14 @@ func TestDecide(t *testing.T) {
 		{"up", waking, func(o *Observation) { o.Answering, o.LastSeen = true, ago(time.Second) }, FinishWake},
 		{"up, though nobody needs it any more", waking, func(o *Observation) { o.Answering, o.LastSeen, o.Requested = true, ago(time.Second), false }, FinishWake},
 		{"last seen before the wake began", waking, func(o *Observation) { o.Answering, o.LastSeen = true, ago(21*time.Second) }, None},
+		{"last seen before its job can have suspended it", waking, func(o *Observation) {
+			o.Answering, o.LastSeen, o.JobCreated, o.Since = true, ago(5*time.Second), ago(46*time.Second), ago(40*time.Second)
+		}, None},
+		{"seen after its job was over", waking, func(o *Observation) {
+			o.Answering, o.LastSeen, o.JobCreated, o.Since = true, ago(time.Second), ago(46*time.Second), ago(40*time.Second)
+		}, FinishWake},
+		{"kept running last time", awake, func(o *Observation) { o.Suspends = 1 }, None},
+		{"kept running last time, the pause is over", awake, func(o *Observation) { o.Suspends, o.QuietFor = 1, 2*time.Minute }, Block},
 		{"may still be on its way to sleep", waking, func(o *Observation) {
 			o.Answering, o.LastSeen, o.JobCreated = true, ago(time.Second), ago(44*time.Second)
 		}, None},

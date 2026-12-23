@@ -28,6 +28,10 @@ var (
 
 func TestMain(m *testing.M) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		if os.Getenv("CI") != "" {
+			fmt.Fprintln(os.Stderr, "KUBEBUILDER_ASSETS is not set, and in CI these tests must run")
+			os.Exit(1)
+		}
 		fmt.Println("KUBEBUILDER_ASSETS is not set: skipping the tests against a real API server")
 		os.Exit(0)
 	}

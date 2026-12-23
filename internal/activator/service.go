@@ -38,12 +38,17 @@ type service struct {
 	holds    int
 	opening  map[string]*opening // by port
 	req      *request
-	dropped  time.Time           // when the last wake request went away
-	verified map[endpoint]string // what passed its readiness probe, and in which awake period
+	epochs   int
+	checked  int                  // the epoch of req in which the machine was seen awake
+	others   map[string]time.Time // last use of pods on a machine that the service has moved away from
+	dropped  time.Time            // when the last wake request went away
+	verified map[endpoint]string  // what passed its readiness probe, and in which awake period
+	verify   time.Time            // when the last look at the rest began
+	turn     int                  // whose turn it is
 }
 
 func newService(a *Activator, namespace, name string) *service {
-	return &service{a: a, namespace: namespace, name: name, opening: map[string]*opening{}, verified: map[endpoint]string{}}
+	return &service{a: a, namespace: namespace, name: name, opening: map[string]*opening{}, verified: map[endpoint]string{}, others: map[string]time.Time{}}
 }
 
 // endpoint is one port of one pod.
@@ -56,6 +61,7 @@ type endpoint struct {
 type request struct {
 	name, node string
 	used       time.Time // the last use that is written on it; zero: none yet
+	epoch      int       // a new one begins whenever the controller may have ended it in between
 }
 
 // backend is where traffic may go.
@@ -82,10 +88,19 @@ func (s *service) use() {
 	s.lastUse = time.Now()
 }
 
+// usedOn says that a pod on this machine is used. That matters when the service has moved to another one
+// in the meantime: the old pod may still be finishing its answers.
+func (s *service) usedOn(node string, t time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.others[node] = t
+}
+
 // useFromPod is for data that came from the pod. If the wake request is gone, a new one is due.
-func (s *service) useFromPod() {
+func (s *service) useFromPod(node string) {
 	s.mu.Lock()
 	s.lastUse = time.Now()
+	s.others[node] = s.lastUse
 	covered := s.covered()
 	s.mu.Unlock()
 	if !covered {
@@ -126,7 +141,8 @@ func (s *service) adopt(r *api.WakeRequest, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.req == nil && r.DeletionTimestamp == nil && s.dropped.IsZero() {
-		s.req = &request{name: r.Name, node: r.Spec.Node}
+		s.epochs++
+		s.req = &request{name: r.Name, node: r.Spec.Node, epoch: s.epochs}
 		s.lastUse = now
 	}
 }
@@ -166,15 +182,59 @@ func (s *service) report(ctx context.Context, now time.Time) error {
 	return err
 }
 
-// write puts the last use on a wake request.
+// reportOthers keeps the machines awake that the service has left, for as long as they are still in use.
+func (s *service) reportOthers(ctx context.Context) error {
+	s.mu.Lock()
+	uses := s.others
+	s.others = map[string]time.Time{}
+	if s.req != nil {
+		delete(uses, s.req.node)
+	}
+	s.mu.Unlock()
+	var errs []error
+	for node, last := range uses {
+		r := api.NewRequest(node, s.because())
+		// Not when it was used, but now: somebody may just have made this one the service's own request.
+		err := s.stamp(ctx, r.Name, time.Now())
+		if apierrors.IsNotFound(err) {
+			if _, err = s.a.api.CreateRequest(ctx, r); err == nil || apierrors.IsAlreadyExists(err) {
+				err = s.stamp(ctx, r.Name, time.Now())
+			}
+		}
+		if err != nil { // nothing may be vouched for until it is written
+			s.mu.Lock()
+			if s.others[node].Before(last) {
+				s.others[node] = last
+			}
+			s.mu.Unlock()
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// stamp puts the last use on a wake request.
+func (s *service) stamp(ctx context.Context, name string, last time.Time) error {
+	return s.a.api.PatchStatus(ctx, name, api.WakeRequestStatus{LastActive: &metav1.Time{Time: last}})
+}
+
+// write puts the last use on the service's wake request.
 func (s *service) write(ctx context.Context, req *request, last time.Time) error {
 	last = last.Truncate(time.Second) // what the API stores
-	if err := s.a.api.PatchStatus(ctx, req.name, api.WakeRequestStatus{LastActive: &metav1.Time{Time: last}}); err != nil {
+	if err := s.stamp(ctx, req.name, last); err != nil {
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.req = &request{name: req.name, node: req.node, used: last}
+	if s.req == nil || s.req.name != req.name {
+		return nil // it was deleted or replaced in the meantime
+	}
+	epoch := s.req.epoch
+	if !s.covered() {
+		s.epochs++
+		epoch = s.epochs
+	}
+	s.req = &request{name: req.name, node: req.node, used: last, epoch: epoch}
 	return nil
 }
 
@@ -204,7 +264,15 @@ func (s *service) create(ctx context.Context, node string) error {
 	} else if !apierrors.IsAlreadyExists(err) {
 		return fmt.Errorf("create a wake request: %w", err)
 	}
-	return s.write(ctx, &request{name: r.Name, node: node}, time.Now())
+	now := time.Now().Truncate(time.Second)
+	if err := s.stamp(ctx, r.Name, now); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.epochs++
+	s.req = &request{name: r.Name, node: node, used: now, epoch: s.epochs}
+	return nil
 }
 
 var errNoMachine = errors.New("no pod of the service is on a machine, and none names one")
@@ -264,12 +332,13 @@ type opening struct {
 	to      backend
 }
 
-// acquire returns a pod that takes traffic for the port now. While there is none, it holds the caller
-// until ctx ends.
-func (s *service) acquire(ctx context.Context, port string) (backend, error) {
+// acquire returns a pod that takes traffic for the port now: the preferred one if it can, or else the
+// next in turn. While there is none, it holds the caller until ctx ends.
+func (s *service) acquire(ctx context.Context, port string, prefer types.UID) (backend, error) {
 	s.mu.Lock()
 	s.lastUse = time.Now()
-	if to, ok := s.open(port); ok {
+	s.turn++
+	if to, ok := s.open(port, prefer); ok {
 		s.mu.Unlock()
 		return to, nil
 	}
@@ -291,6 +360,12 @@ func (s *service) acquire(ctx context.Context, port string) (backend, error) {
 	}()
 	select {
 	case <-o.done:
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.turn++
+		if to, ok := s.open(port, prefer); ok {
+			return to, nil // so that those who were held don't all go to one pod
+		}
 		return o.to, nil
 	case <-ctx.Done():
 		return backend{}, context.Cause(ctx)
@@ -301,25 +376,41 @@ func (s *service) acquire(ctx context.Context, port string) (backend, error) {
 func (s *service) isOpen(port string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, ok := s.open(port)
+	_, ok := s.open(port, "")
 	return ok
 }
 
 // open finds a pod that traffic can go to without any waiting. The caller holds s.mu.
-func (s *service) open(port string) (backend, bool) {
-	if !s.covered() {
+//
+// The cache may not show yet that the machine is about to sleep. That can't be the case as long as the
+// wake request has been there without a gap since the machine was last seen awake, not from the cache.
+func (s *service) open(port string, prefer types.UID) (backend, bool) {
+	if !s.covered() || s.req.epoch != s.checked {
 		return backend{}, false
 	}
 	n, err := s.a.nodes.Get(s.req.node)
 	if err != nil || !awake(n) {
 		return backend{}, false
 	}
+	var pass, rest []backend
 	for _, b := range s.backends(n, port) {
-		if at, ok := s.verified[endpoint{b.pod.UID, port}]; ok && at == period(n) {
+		switch {
+		case s.verified[endpoint{b.pod.UID, port}] != period(n):
+			rest = append(rest, b)
+		case b.pod.UID == prefer:
 			return b, true
+		default:
+			pass = append(pass, b)
 		}
 	}
-	return backend{}, false
+	if len(pass) == 0 {
+		return backend{}, false
+	}
+	if len(rest) > 0 && time.Since(s.verify) >= time.Second { // a new pod, or one that was slower to wake
+		s.verify = time.Now()
+		go s.probeAll(context.Background(), n, port, rest)
+	}
+	return pass[s.turn%len(pass)], true
 }
 
 // awake: the controller says so, and isn't about to put the machine to sleep.
@@ -414,11 +505,12 @@ func (s *service) tryOpen(ctx context.Context, port string) (backend, error) {
 		return backend{}, err
 	}
 	s.mu.Lock()
-	node := ""
-	if s.req != nil {
-		node = s.req.node
-	}
+	req := s.req
 	s.mu.Unlock()
+	if req == nil {
+		return backend{}, errGone
+	}
+	node := req.node
 	if n, err := s.a.nodes.Get(node); err != nil || !awake(n) {
 		return backend{}, fmt.Errorf("%s isn't awake yet", node)
 	}
@@ -429,28 +521,74 @@ func (s *service) tryOpen(ctx context.Context, port string) (backend, error) {
 	if !awake(n) {
 		return backend{}, fmt.Errorf("%s isn't awake yet", node)
 	}
+	s.mu.Lock()
+	if s.req == nil || s.req.epoch != req.epoch || !s.covered() {
+		s.mu.Unlock()
+		return backend{}, errGone
+	}
+	s.checked = req.epoch
+	maps.DeleteFunc(s.verified, func(_ endpoint, p string) bool { return p != period(n) })
+	s.mu.Unlock()
 	all := s.backends(n, port)
 	if len(all) == 0 {
 		return backend{}, errors.New("no pod is listed as ready")
 	}
-	var errs []string
-	for _, b := range all {
+	return s.probeAll(ctx, n, port, all)
+}
+
+var errGone = errors.New("its wake request was just ended")
+
+// company is how long the first pod that is ready waits for others, so that they share the work.
+const company = 250 * time.Millisecond
+
+// probeAll asks pods whether they are ready, unless they have said so since the machine woke up. It
+// returns one that is. The slow ones join when they answer.
+func (s *service) probeAll(ctx context.Context, n *corev1.Node, port string, pods []backend) (backend, error) {
+	type result struct {
+		b   backend
+		err error
+	}
+	results := make(chan result, len(pods))
+	for _, b := range pods {
 		at := endpoint{b.pod.UID, port}
 		s.mu.Lock()
 		passed := s.verified[at] == period(n)
 		s.mu.Unlock()
-		if !passed {
-			if err := probePod(ctx, b, port, awakeSince(n)); err != nil {
-				errs = append(errs, fmt.Sprintf("pod %s isn't ready: %v", b.pod.Name, err))
-				continue
-			}
+		if passed {
+			results <- result{b: b}
+			continue
 		}
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		maps.DeleteFunc(s.verified, func(_ endpoint, p string) bool { return p != period(n) })
-		s.verified[at] = period(n)
-		return b, nil
+		go func() {
+			err := probePod(context.WithoutCancel(ctx), b, port, awakeSince(n)) // each probe has its own time limit
+			if err == nil {
+				s.mu.Lock()
+				s.verified[at] = period(n)
+				s.mu.Unlock()
+			}
+			results <- result{b, err}
+		}()
 	}
+	var first backend
+	var enough <-chan time.Time
+	var errs []string
+	for range pods {
+		select {
+		case r := <-results:
+			if r.err != nil {
+				errs = append(errs, fmt.Sprintf("pod %s isn't ready: %v", r.b.pod.Name, r.err))
+			} else if enough == nil {
+				first, enough = r.b, time.After(company)
+			}
+		case <-enough:
+			return first, nil
+		case <-ctx.Done():
+			return backend{}, ctx.Err()
+		}
+	}
+	if enough != nil {
+		return first, nil
+	}
+	slices.Sort(errs)
 	return backend{}, errors.New(strings.Join(errs, "; "))
 }
 

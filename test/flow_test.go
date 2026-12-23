@@ -389,8 +389,12 @@ func TestPermissions(t *testing.T) {
 				_, err := cs.CoreV1().Services("default").Patch(ctx, "kubernetes", types.MergePatchType, body, metav1.PatchOptions{})
 				return err
 			},
-			"write another lease": func(cs kubernetes.Interface, _ api.Client) error {
+			"write a relay's report": func(cs kubernetes.Interface, _ api.Client) error {
 				_, err := cs.CoordinationV1().Leases(system).Patch(ctx, "other", types.MergePatchType, body, metav1.PatchOptions{})
+				return err
+			},
+			"hand out ports": func(cs kubernetes.Interface, _ api.Client) error {
+				_, err := cs.CoreV1().ConfigMaps(system).Patch(ctx, api.PortsMap, types.MergePatchType, body, metav1.PatchOptions{})
 				return err
 			},
 		},
@@ -403,6 +407,14 @@ func TestPermissions(t *testing.T) {
 				_, err := cs.CoreV1().Nodes().Patch(ctx, "x", types.MergePatchType, body, metav1.PatchOptions{})
 				return err
 			},
+			"write the activator's report": func(cs kubernetes.Interface, _ api.Client) error {
+				_, err := cs.CoreV1().ConfigMaps(system).Patch(ctx, api.ReportMap, types.MergePatchType, body, metav1.PatchOptions{})
+				return err
+			},
+			"create the activator's report": func(cs kubernetes.Interface, _ api.Client) error {
+				_, err := cs.CoreV1().ConfigMaps(system).Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: api.ReportMap}}, metav1.CreateOptions{})
+				return err
+			},
 			"read pods": func(cs kubernetes.Interface, _ api.Client) error {
 				_, err := cs.CoreV1().Pods("").List(ctx, metav1.ListOptions{})
 				return err
@@ -411,6 +423,14 @@ func TestPermissions(t *testing.T) {
 		"snooze-controller": {
 			"read secrets": func(cs kubernetes.Interface, _ api.Client) error {
 				_, err := cs.CoreV1().Secrets("default").List(ctx, metav1.ListOptions{})
+				return err
+			},
+			"read other ConfigMaps": func(cs kubernetes.Interface, _ api.Client) error {
+				_, err := cs.CoreV1().ConfigMaps(system).Get(ctx, "other", metav1.GetOptions{})
+				return err
+			},
+			"write the activator's report": func(cs kubernetes.Interface, _ api.Client) error {
+				_, err := cs.CoreV1().ConfigMaps(system).Patch(ctx, api.ReportMap, types.MergePatchType, body, metav1.PatchOptions{})
 				return err
 			},
 			"create a job elsewhere": func(cs kubernetes.Interface, _ api.Client) error {

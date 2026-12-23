@@ -27,15 +27,24 @@ const ownJobLabel = "snooze-job"
 
 func jobName(node string) string { return "snooze-" + node }
 
-// patchNode merges labels, annotations and, if set, the cordon in one step. A nil value removes a key.
-func (k *Kube) patchNode(ctx context.Context, node string, labels, annos map[string]any, cordon *bool) error {
-	meta := map[string]any{"annotations": annos}
-	if labels != nil { // a null here would remove every label
-		meta["labels"] = labels
+// nodePatch is what to change on a node in one step. A nil value removes a key.
+type nodePatch struct {
+	labels, annos map[string]any
+	cordon        *bool  // nil: leave it
+	version       string // if set, the node must not have changed since
+}
+
+func (k *Kube) patchNode(ctx context.Context, node string, p nodePatch) error {
+	meta := map[string]any{"annotations": p.annos}
+	if p.labels != nil { // a null here would remove every label
+		meta["labels"] = p.labels
+	}
+	if p.version != "" {
+		meta["resourceVersion"] = p.version
 	}
 	patch := map[string]any{"metadata": meta}
-	if cordon != nil {
-		patch["spec"] = map[string]any{"unschedulable": *cordon}
+	if p.cordon != nil {
+		patch["spec"] = map[string]any{"unschedulable": *p.cordon}
 	}
 	body, err := json.Marshal(patch)
 	if err != nil {
@@ -45,11 +54,30 @@ func (k *Kube) patchNode(ctx context.Context, node string, labels, annos map[str
 	return err
 }
 
-// SetState writes the state, when it started and how many wakes in a row have failed, together.
-func (k *Kube) SetState(ctx context.Context, node string, s State, now time.Time, failures int) error {
-	return k.patchNode(ctx, node, map[string]any{api.LabelState: string(s)}, map[string]any{
+// statePatch holds the state, when it started and how many wakes in a row have failed.
+func statePatch(s State, now time.Time, failures int) nodePatch {
+	return nodePatch{labels: map[string]any{api.LabelState: string(s)}, annos: map[string]any{
 		api.AnnoSince: now.UTC().Format(time.RFC3339Nano),
-		annoFailures:  strconv.Itoa(failures)}, nil)
+		annoFailures:  strconv.Itoa(failures)}}
+}
+
+func (k *Kube) SetState(ctx context.Context, node string, s State, now time.Time, failures int) error {
+	return k.patchNode(ctx, node, statePatch(s, now, failures))
+}
+
+// SetAwake marks a machine as awake and lifts everything that held new work off, all in one step: what
+// says whether the cordon is snooze's own goes away together with the cordon.
+func (k *Kube) SetAwake(ctx context.Context, n *corev1.Node, now time.Time, failedSuspends int) error {
+	p := statePatch(Awake, now, 0)
+	p.annos[api.AnnoBlocked], p.annos[annoKeepCordon], p.annos[annoSuspends] = nil, nil, nil
+	if failedSuspends > 0 {
+		p.annos[annoSuspends] = strconv.Itoa(failedSuspends)
+	}
+	// Without a block, a cordon is somebody else's. Version 0.3 had no block, only the condition.
+	if n.Annotations[api.AnnoBlocked] != "" || maintenanceOn(n) {
+		p.cordon = cordonBefore(n)
+	}
+	return k.patchNode(ctx, n.Name, p)
 }
 
 // Block keeps new work off a machine: the scheduler stops placing pods on it, and the activator holds
@@ -60,12 +88,17 @@ func (k *Kube) Block(ctx context.Context, n *corev1.Node, now time.Time) error {
 	if n.Spec.Unschedulable {
 		annos[annoKeepCordon] = "true"
 	}
-	return k.patchNode(ctx, n.Name, nil, annos, &yes)
+	return k.patchNode(ctx, n.Name, nodePatch{annos: annos, cordon: &yes})
+}
+
+// cordonBefore: whether a blocked machine was cordoned before the block.
+func cordonBefore(n *corev1.Node) *bool {
+	c := n.Annotations[annoKeepCordon] == "true"
+	return &c
 }
 
 func (k *Kube) Unblock(ctx context.Context, n *corev1.Node) error {
-	cordon := n.Annotations[annoKeepCordon] == "true"
-	return k.patchNode(ctx, n.Name, nil, map[string]any{api.AnnoBlocked: nil, annoKeepCordon: nil}, &cordon)
+	return k.patchNode(ctx, n.Name, nodePatch{annos: map[string]any{api.AnnoBlocked: nil, annoKeepCordon: nil}, cordon: cordonBefore(n)})
 }
 
 func (k *Kube) SetMaintenance(ctx context.Context, node string, on bool, now time.Time) error {
@@ -237,14 +270,15 @@ func (k *Kube) Answering(ctx context.Context, n *corev1.Node, now time.Time) (ti
 
 // ActivatorReport is when the activator last reported, by its own clock; zero if it never did.
 func (k *Kube) ActivatorReport(ctx context.Context) (time.Time, error) {
-	l, err := k.c.CoordinationV1().Leases(k.cfg.Namespace).Get(ctx, api.ActivatorLease, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) || err == nil && l.Spec.RenewTime == nil {
+	cm, err := k.c.CoreV1().ConfigMaps(k.cfg.Namespace).Get(ctx, api.ReportMap, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
 		return time.Time{}, nil
 	}
 	if err != nil {
 		return time.Time{}, err
 	}
-	return l.Spec.RenewTime.Time, nil
+	t, _ := time.Parse(time.RFC3339, cm.Data[api.ReportKey]) // unreadable is as good as none
+	return t, nil
 }
 
 // Event records something about a machine.

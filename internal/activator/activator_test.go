@@ -52,7 +52,7 @@ type world struct {
 	appPort int32
 }
 
-type option func(w *world, pod *corev1.Pod, p *api.WakePolicySpec, port *discoveryv1.EndpointPort)
+type option func(w *world, pod *corev1.Pod, p *api.WakePolicySpec, port *api.Port)
 
 // newWorld runs app as the pod's server and starts an activator in front of it. The machine sleeps.
 func newWorld(t *testing.T, app net.Listener, opts ...option) *world {
@@ -64,16 +64,15 @@ func newWorld(t *testing.T, app net.Listener, opts ...option) *world {
 		Status: corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "127.0.0.1"}}
 	spec := api.WakePolicySpec{Selector: map[string]string{"app": "encoder"}, Service: "encoder", QuietTime: metav1.Duration{Duration: 20 * time.Minute}}
 	name, yes := "main", true
-	port := discoveryv1.EndpointPort{Name: &name, Port: &w.port}
+	port := api.Port{Number: w.port}
 	for _, o := range opts {
 		o(w, pod, &spec, &port)
 	}
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gpu", Labels: map[string]string{api.LabelState: api.StateSnoozing}}}
 	node.Status.NodeInfo.BootID = "boot-1"
 	w.cs = fake.NewClientset(node, pod,
-		&discoveryv1.EndpointSlice{ObjectMeta: metav1.ObjectMeta{Name: "encoder-activator", Namespace: "video",
-			Labels: map[string]string{discoveryv1.LabelServiceName: "encoder", api.LabelManagedBy: api.ManagedBy}},
-			Ports: []discoveryv1.EndpointPort{port}},
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: api.PortsMap, Namespace: "snooze-system"},
+			Data: api.Ports{"video/encoder": {name: port}}.Data()},
 		&discoveryv1.EndpointSlice{ObjectMeta: metav1.ObjectMeta{Name: "encoder-snooze-x", Namespace: "video",
 			Labels: map[string]string{discoveryv1.LabelServiceName: "encoder-snooze"}},
 			Endpoints: []discoveryv1.Endpoint{{Addresses: []string{"127.0.0.1"}, Conditions: discoveryv1.EndpointConditions{Ready: &yes},
@@ -143,11 +142,13 @@ func (w *world) deleteRequests() {
 
 // heard is the time in the activator's last report.
 func (w *world) heard() time.Time {
-	l, err := w.cs.CoordinationV1().Leases("snooze-system").Get(ctx, api.ActivatorLease, metav1.GetOptions{})
+	cm, err := w.cs.CoreV1().ConfigMaps("snooze-system").Get(ctx, api.ReportMap, metav1.GetOptions{})
 	if err != nil {
 		return time.Time{}
 	}
-	return l.Spec.RenewTime.Time
+	t, err := time.Parse(time.RFC3339, cm.Data[api.ReportKey])
+	check(w.t, err)
+	return t
 }
 
 func eventually(t *testing.T, what string, ok func() bool) {
@@ -211,19 +212,19 @@ func rawApp(t *testing.T, greeting string) net.Listener {
 }
 
 func named(name string) option {
-	return func(_ *world, _ *corev1.Pod, _ *api.WakePolicySpec, p *discoveryv1.EndpointPort) {
-		p.AppProtocol = &name
+	return func(_ *world, _ *corev1.Pod, _ *api.WakePolicySpec, p *api.Port) {
+		p.AppProtocol = name
 	}
 }
 
 func readiness(p *corev1.Probe) option {
-	return func(_ *world, pod *corev1.Pod, _ *api.WakePolicySpec, _ *discoveryv1.EndpointPort) {
+	return func(_ *world, pod *corev1.Pod, _ *api.WakePolicySpec, _ *api.Port) {
 		pod.Spec.Containers[0].ReadinessProbe = p
 	}
 }
 
 func holdFor(d time.Duration) option {
-	return func(w *world, _ *corev1.Pod, _ *api.WakePolicySpec, _ *discoveryv1.EndpointPort) { w.hold = d }
+	return func(w *world, _ *corev1.Pod, _ *api.WakePolicySpec, _ *api.Port) { w.hold = d }
 }
 
 type answer struct {
@@ -400,7 +401,7 @@ func TestNoReportWithoutTheUses(t *testing.T) {
 
 func TestIgnoredPaths(t *testing.T) {
 	w := newWorld(t, webApp(t, func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "models") }),
-		func(_ *world, _ *corev1.Pod, p *api.WakePolicySpec, _ *discoveryv1.EndpointPort) {
+		func(_ *world, _ *corev1.Pod, p *api.WakePolicySpec, _ *api.Port) {
 			p.IgnorePaths = []string{"/v1/models"}
 		})
 	for _, path := range []string{"/v1/models", "/v1/models/one"} {
@@ -694,11 +695,7 @@ func TestKindOf(t *testing.T) {
 		{"httpish", "", unknown}, {"main", "http", web}, {"main", "kubernetes.io/h2c", web}, {"main", "kubernetes.io/ws", web},
 		{"http", "https", raw}, {"main", "postgresql", raw}, {"main", "kubernetes.io/wss", raw},
 	} {
-		p := discoveryv1.EndpointPort{Name: &c.name}
-		if c.protocol != "" {
-			p.AppProtocol = &c.protocol
-		}
-		if got := kindOf(p); got != c.want {
+		if got := kindOf(c.name, c.protocol); got != c.want {
 			t.Errorf("%q %q: %v, want %v", c.name, c.protocol, got, c.want)
 		}
 	}

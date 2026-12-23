@@ -9,6 +9,7 @@ import (
 const (
 	annoFailures   = "snooze/wake-failures"
 	annoKeepCordon = "snooze/keep-cordon" // it was cordoned before snooze blocked it
+	annoSuspends   = "snooze/suspend-failures"
 	gateAwake      = "snooze/awake"
 	condMaint      = "MaintenanceInProgress"
 	reasonSnoozing = "Snoozing"

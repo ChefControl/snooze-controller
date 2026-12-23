@@ -133,7 +133,7 @@ func TestAbandonedRequestIsNotDelivered(t *testing.T) {
 func TestIgnoredRequestEndsWhenTheMachineSleeps(t *testing.T) {
 	arrived := make(chan struct{}, 1)
 	w := newWorld(t, webApp(t, func(_ http.ResponseWriter, r *http.Request) { arrived <- struct{}{}; <-r.Context().Done() }),
-		func(_ *world, _ *corev1.Pod, p *api.WakePolicySpec, _ *discoveryv1.EndpointPort) {
+		func(_ *world, _ *corev1.Pod, p *api.WakePolicySpec, _ *api.Port) {
 			p.IgnorePaths = []string{"/health"}
 		})
 	w.wake()

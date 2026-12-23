@@ -144,10 +144,10 @@ func (c *Controller) trafficEnded(ctx context.Context, r *api.WakeRequest, f fac
 	if err != nil {
 		return "", err
 	}
-	elsewhere := ""
+	elsewhere := "" // a pod that is shutting down still finishes its requests, so it counts where it is
 	for _, pod := range pods.Items {
 		switch {
-		case pod.Spec.NodeName == "" || api.Over(&pod) || pod.DeletionTimestamp != nil:
+		case pod.Spec.NodeName == "" || api.Over(&pod):
 		case pod.Spec.NodeName == r.Spec.Node:
 			return "", nil
 		default:

@@ -66,7 +66,7 @@ func (c *Controller) lookupMAC(ctx context.Context, n *corev1.Node) (bool, error
 		}
 	}
 	// The result first and the Job's deletion last, so a crash in between only repeats the deletion.
-	if err := c.kube.patchNode(ctx, n.Name, nil, annos, nil); err != nil {
+	if err := c.kube.patchNode(ctx, n.Name, nodePatch{annos: annos}); err != nil {
 		return true, err
 	}
 	c.wakeLoop() // the next pass sees the address

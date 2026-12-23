@@ -24,6 +24,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"snooze/controller/internal/api"
+	"snooze/controller/internal/netcard"
 	"snooze/controller/internal/relay"
 )
 
@@ -36,6 +37,7 @@ type nodeMem struct {
 	Requests    int
 	QuietSince  time.Time          // first pass without a wake request; zero while there is one
 	SilentSince time.Time          // first pass that found the machine not answering; zero while it answers
+	Slept       bool               // found silent since it was suspended
 	Problems    map[string]problem // standing warnings, by event reason
 }
 
@@ -271,7 +273,8 @@ func (c *Controller) reconcile(ctx context.Context, n *corev1.Node, requests []a
 	if o.Failures > 0 {
 		o.RetryAt = retryAt(o, requests)
 	}
-	if o.State == Awake && o.Enabled && o.Answering && !o.JobExists {
+	// Also with snooze/enabled=false: such a machine is still woken.
+	if o.State == Awake && n.Labels[api.LabelEnabled] != "" && o.Answering && !o.JobExists {
 		if o.Occupied, err = c.lookupMAC(ctx, n); err != nil {
 			return err
 		}
@@ -283,6 +286,10 @@ func (c *Controller) reconcile(ctx context.Context, n *corev1.Node, requests []a
 			c.warn(ctx, n, "RunsSnooze", fmt.Sprintf("Never sleeps, because snooze itself runs on it (pod %s): move it to a node that is always on", pods[own].Name))
 		}
 	}
+	if o.State == Awake && o.Enabled && o.Suspends > 0 {
+		c.warn(ctx, n, "SuspendFailed", fmt.Sprintf("Told to suspend %d times in a row, but it kept running: look at `systemctl status systemd-suspend` on it. The next try comes after %s without a wake request",
+			o.Suspends, max(c.cfg.Timing.Grace, backoff(o.Suspends))))
+	}
 	c.clocks(n.Name, &o)
 
 	act := Decide(o, c.cfg.Timing)
@@ -292,6 +299,9 @@ func (c *Controller) reconcile(ctx context.Context, n *corev1.Node, requests []a
 	state, err := c.act(ctx, n, pods, o, act, requests)
 	c.mu.Lock()
 	m := c.memFor(n.Name)
+	if state != o.State {
+		m.QuietSince = time.Time{} // it gets its full quiet time again
+	}
 	m.State, m.Requests = state, len(requests)
 	c.mu.Unlock()
 	if err != nil {
@@ -312,6 +322,7 @@ func (c *Controller) observe(ctx context.Context, n *corev1.Node, now time.Time)
 	o := Observation{Now: now, State: stateOf(n), Enabled: n.Labels[api.LabelEnabled] == "true", Marked: maintenanceOn(n)}
 	o.Since, _ = time.Parse(time.RFC3339, n.Annotations[api.AnnoSince])
 	o.Failures, _ = strconv.Atoi(n.Annotations[annoFailures])
+	o.Suspends, _ = strconv.Atoi(n.Annotations[annoSuspends])
 	o.LastSeen, o.Answering = c.kube.Answering(ctx, n, now)
 	job, err := c.kube.GetJob(ctx, jobName(n.Name))
 	if err != nil {
@@ -390,9 +401,11 @@ func (c *Controller) clocks(node string, o *Observation) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	m := c.memFor(node)
-	if m.State != o.State {
+	if m.State != o.State { // somebody else changed it
 		m.QuietSince = time.Time{}
 	}
+	m.Slept = o.State != Awake && (m.Slept || !o.Answering)
+	o.Slept = m.Slept
 	since := func(running bool, start *time.Time) time.Duration {
 		if !running {
 			*start = time.Time{}
@@ -417,7 +430,7 @@ func (c *Controller) act(ctx context.Context, n *corev1.Node, pods []corev1.Pod,
 		}
 	case Repair:
 		// The same steps as a wake, so the node is uncordoned and its pods are ready again.
-		if err := c.finishWake(ctx, n, now); err != nil {
+		if err := c.finishWake(ctx, n, now, o.Suspends); err != nil {
 			return o.State, err
 		}
 		c.count(&c.repairs)
@@ -427,12 +440,6 @@ func (c *Controller) act(ctx context.Context, n *corev1.Node, pods []corev1.Pod,
 	case MarkSnoozing:
 		// Hand it back to the state machine: a request wakes it, and it recovers once it answers.
 		// It is not cordoned: nothing was suspended here, and Kubernetes already taints a node that is down.
-		if n.Spec.Unschedulable && !o.JobExists && !o.Marked && !o.Blocked {
-			// Somebody else cordoned it, so it must stay that way when it is back.
-			if err := c.kube.patchNode(ctx, n.Name, nil, map[string]any{annoKeepCordon: "true"}, nil); err != nil {
-				return o.State, err
-			}
-		}
 		if err := c.kube.SetState(ctx, n.Name, Snoozing, now, 0); err != nil {
 			return o.State, err
 		}
@@ -447,7 +454,12 @@ func (c *Controller) act(ctx context.Context, n *corev1.Node, pods []corev1.Pod,
 	case Unblock:
 		return Awake, c.kube.Unblock(ctx, n)
 	case StartSnooze:
-		return Snoozing, c.startSnooze(ctx, n, now)
+		ok, err := c.startSnooze(ctx, n, now)
+		if err == nil && !ok {
+			logf("%s: it was changed during the last checks: looking again", n.Name)
+			return o.State, nil
+		}
+		return Snoozing, err
 	case StartWake:
 		if err := c.kube.SetState(ctx, n.Name, Waking, now, o.Failures); err != nil {
 			return o.State, err
@@ -455,7 +467,13 @@ func (c *Controller) act(ctx context.Context, n *corev1.Node, pods []corev1.Pod,
 		c.kube.Event(ctx, n, corev1.EventTypeNormal, "Waking", "Waking it because of "+requests[0].Spec.Because.String())
 		return Waking, nil
 	case FinishWake, Recover:
-		if err := c.finishWake(ctx, n, now); err != nil {
+		failed := o.Suspends
+		if o.Slept {
+			failed = 0
+		} else if act == Recover && o.JobExists {
+			failed++
+		}
+		if err := c.finishWake(ctx, n, now, failed); err != nil {
 			return o.State, err
 		}
 		if act == Recover {
@@ -604,6 +622,8 @@ func (c *Controller) wakeable(ctx context.Context, n *corev1.Node, relays map[st
 			return
 		}
 		o.CannotWake = fmt.Sprintf("no MAC address is known for it: set the %s annotation, or start it once so it can be looked up", api.AnnoMAC)
+	case badMAC(n) != nil:
+		o.CannotWake = fmt.Sprintf("its MAC address can't be used: %v. Correct the %s annotation, or remove it to use the one that is looked up", badMAC(n), api.AnnoMAC)
 	case !relays[zone]:
 		o.CannotWake, o.NoRelay = "no relay in zone "+zone, true
 	default:
@@ -616,35 +636,55 @@ func (c *Controller) wakeable(ctx context.Context, n *corev1.Node, relays map[st
 	c.warn(ctx, n, "CannotWake", o.CannotWake)
 }
 
+func badMAC(n *corev1.Node) error {
+	_, err := netcard.ParseMAC(api.MAC(n.Annotations))
+	return err
+}
+
 // startSnooze suspends a machine that is already blocked: label first and Job last, so a crash at any
 // step leaves a state Decide recovers from.
-func (c *Controller) startSnooze(ctx context.Context, n *corev1.Node, now time.Time) error {
-	if err := c.kube.SetState(ctx, n.Name, Snoozing, now, 0); err != nil {
-		return err
+//
+// The node was read before the last checks, which can take seconds. If somebody changed what the
+// decision was based on, for instance with snooze/enabled=false, it does nothing and reports false.
+func (c *Controller) startSnooze(ctx context.Context, n *corev1.Node, now time.Time) (bool, error) {
+	fresh, err := c.kube.c.CoreV1().Nodes().Get(ctx, n.Name, metav1.GetOptions{})
+	if err != nil {
+		return false, err
+	}
+	decidedOn := func(n *corev1.Node) [6]string {
+		return [6]string{n.Labels[api.LabelEnabled], n.Labels[api.LabelZone], n.Labels[api.LabelState],
+			n.Annotations[api.AnnoBlocked], api.MAC(n.Annotations), strconv.FormatBool(n.Spec.Unschedulable)}
+	}
+	if decidedOn(fresh) != decidedOn(n) {
+		return false, nil
+	}
+	p := statePatch(Snoozing, now, 0)
+	p.version = fresh.ResourceVersion
+	if err := c.kube.patchNode(ctx, n.Name, p); apierrors.IsConflict(err) {
+		return false, nil
+	} else if err != nil {
+		return false, err
 	}
 	if err := c.kube.SetMaintenance(ctx, n.Name, true, now); err != nil {
-		return err
+		return false, err
 	}
 	if err := c.kube.CreateJob(ctx, c.kube.suspendJob(n.Name)); err != nil {
-		return err
+		return false, err
 	}
 	c.count(&c.snoozes)
 	c.kube.Event(ctx, n, corev1.EventTypeNormal, "Snoozing", "No wake request names it; suspending it to RAM")
-	return nil
+	return true, nil
 }
 
 // finishWake: Job first (so it can never run again), label last.
-func (c *Controller) finishWake(ctx context.Context, n *corev1.Node, now time.Time) error {
+func (c *Controller) finishWake(ctx context.Context, n *corev1.Node, now time.Time, failedSuspends int) error {
 	if err := c.kube.DeleteJob(ctx, jobName(n.Name)); err != nil {
-		return err
-	}
-	if err := c.kube.Unblock(ctx, n); err != nil {
 		return err
 	}
 	if err := c.kube.SetMaintenance(ctx, n.Name, false, now); err != nil {
 		return err
 	}
-	if err := c.kube.SetState(ctx, n.Name, Awake, now, 0); err != nil {
+	if err := c.kube.SetAwake(ctx, n, now, failedSuspends); err != nil {
 		return err
 	}
 	c.wakeLoop()

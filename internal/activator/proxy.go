@@ -13,9 +13,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
-	discoveryv1 "k8s.io/api/discovery/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // portKind is what a service's port says about itself, through its appProtocol or its name.
@@ -27,15 +28,15 @@ const (
 	raw                     // anything else, encrypted traffic included
 )
 
-func kindOf(p discoveryv1.EndpointPort) portKind {
-	if a := p.AppProtocol; a != nil && *a != "" {
-		switch strings.ToLower(strings.TrimPrefix(*a, "kubernetes.io/")) {
+func kindOf(name, appProtocol string) portKind {
+	if appProtocol != "" {
+		switch strings.ToLower(strings.TrimPrefix(appProtocol, "kubernetes.io/")) {
 		case "http", "http2", "h2c", "ws", "grpc":
 			return web
 		}
 		return raw
 	}
-	name := strings.ToLower(*p.Name)
+	name = strings.ToLower(name)
 	is := func(s string) bool { return name == s || strings.HasPrefix(name, s+"-") }
 	switch {
 	case is("http"), is("http2"), is("h2c"), is("ws"), is("grpc"), is("web"):
@@ -69,7 +70,8 @@ func serve(ln net.Listener, svc *service, port string, kind portKind) *listener 
 	protocols.SetHTTP1(true)
 	protocols.SetUnencryptedHTTP2(true)
 	l.server = &http.Server{Handler: http.HandlerFunc(l.serveWeb), Protocols: &protocols, ReadHeaderTimeout: time.Minute,
-		IdleTimeout: 10 * time.Minute, BaseContext: func(net.Listener) context.Context { return l.ctx }, ErrorLog: log.New(io.Discard, "", 0)}
+		IdleTimeout: 10 * time.Minute, BaseContext: func(net.Listener) context.Context { return l.ctx },
+		ConnContext: func(ctx context.Context, _ net.Conn) context.Context { return context.WithValue(ctx, pinKey{}, &pin{}) }, ErrorLog: log.New(io.Discard, "", 0)}
 	go l.server.Serve(webListener{l})
 	go func() {
 		for {
@@ -86,6 +88,13 @@ func serve(ln net.Listener, svc *service, port string, kind portKind) *listener 
 	}()
 	return l
 }
+
+// pin remembers which pod a caller's connection went to. Its later requests go there too, as they would
+// without the activator.
+type (
+	pin    struct{ atomic.Pointer[types.UID] }
+	pinKey struct{}
+)
 
 func (l *listener) close() {
 	l.cancel(errStops)
@@ -114,7 +123,8 @@ func (w webListener) Close() error   { return nil }
 func (w webListener) Addr() net.Addr { return w.l.ln.Addr() }
 
 func (l *listener) handle(conn net.Conn) {
-	stop := context.AfterFunc(l.ctx, func() { conn.Close() })
+	plain := conn // conn changes below
+	stop := context.AfterFunc(l.ctx, func() { plain.Close() })
 	if l.kind != raw {
 		c := &peeked{Conn: conn, r: bufio.NewReaderSize(conn, 16<<10)}
 		isWeb, err := l.sniff(c)
@@ -199,9 +209,6 @@ func couldBeWeb(line []byte) bool {
 	})
 }
 
-// smallBody is the largest request body that is kept in memory while its caller is held.
-const smallBody = 256 << 10
-
 func (l *listener) hold(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeoutCause(ctx, l.svc.a.cfg.Hold, errors.New("the machine didn't wake up in time"))
 }
@@ -216,25 +223,36 @@ func (l *listener) serveWeb(w http.ResponseWriter, r *http.Request) {
 		}
 		ctx, cancel := context.WithCancelCause(r.Context())
 		defer cancel(nil)
-		f := s.a.track(&flow{to: to, cancel: cancel, ignored: true})
+		f := s.a.track(&flow{svc: s, to: to, cancel: cancel, ignored: true})
 		defer s.a.untrack(f)
 		forward(w, r.WithContext(ctx), to.addr(l.port))
 		return
 	}
 	end := s.begin()
 	defer end()
-	if r.ContentLength > 0 && r.ContentLength <= smallBody && !s.isOpen(l.port) {
-		// The HTTP server notices that a caller left only once the body has been read. Without this, a
-		// request that was given up during a wake would still be delivered, and so perhaps twice.
-		b, err := io.ReadAll(r.Body)
-		if err != nil {
-			http.Error(w, "the request ended early", http.StatusBadRequest)
-			return
+	early, fail := context.WithCancelCause(r.Context())
+	defer fail(nil)
+	if r.ContentLength != 0 {
+		body := &patient{ReadCloser: r.Body, conn: http.NewResponseController(w)}
+		if r.ContentLength > 0 {
+			body.limit = s.a.cfg.Hold + time.Second // a hold that takes as long ends first, with a 503
 		}
-		r.Body = io.NopCloser(bytes.NewReader(b))
+		r.Body = body
+		defer body.Close()
 	}
-	hctx, done := l.hold(r.Context())
-	to, err := s.acquire(hctx, l.port)
+	var held *spool
+	if r.ContentLength != 0 && r.ProtoMajor == 1 && !s.isOpen(l.port) {
+		held = s.a.spool(r.Body, fail)
+		r.Body = held
+		defer held.Close()
+	}
+	my, _ := r.Context().Value(pinKey{}).(*pin)
+	prefer := types.UID("")
+	if my != nil && my.Load() != nil {
+		prefer = *my.Load()
+	}
+	hctx, done := l.hold(early)
+	to, err := s.acquire(hctx, l.port, prefer)
 	done()
 	if err != nil {
 		if r.Context().Err() == nil {
@@ -243,12 +261,22 @@ func (l *listener) serveWeb(w http.ResponseWriter, r *http.Request) {
 		// Always an answer: without one, the HTTP server would say 200, and a caller that only closed
 		// its sending side would believe it.
 		w.Header().Set("Connection", "close")
-		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		code := http.StatusServiceUnavailable
+		if errors.Is(err, errEndedEarly) {
+			code = http.StatusBadRequest
+		}
+		http.Error(w, err.Error(), code)
 		return
+	}
+	if my != nil {
+		my.Store(&to.pod.UID)
+	}
+	if held != nil {
+		held.pass()
 	}
 	ctx, cancel := context.WithCancelCause(r.Context())
 	defer cancel(nil)
-	f := &flow{to: to, cancel: cancel}
+	f := &flow{svc: s, to: to, cancel: cancel}
 	f.waiting.Store(true)
 	s.a.track(f)
 	defer s.a.untrack(f)
@@ -301,7 +329,7 @@ func (c *counted) Read(b []byte) (int, error) {
 	}
 	ctx, done := c.l.hold(c.ctx)
 	defer done()
-	to, aerr := s.acquire(ctx, c.l.port)
+	to, aerr := s.acquire(ctx, c.l.port, c.to.pod.UID)
 	if aerr != nil {
 		return 0, aerr
 	}
@@ -314,7 +342,7 @@ func (c *counted) Read(b []byte) (int, error) {
 
 func (c *counted) Write(b []byte) (int, error) {
 	if len(b) > 0 {
-		c.l.svc.useFromPod()
+		c.l.svc.useFromPod(c.to.node)
 	}
 	return c.Conn.Write(b)
 }
@@ -337,7 +365,7 @@ func (l *listener) serveRaw(conn net.Conn) {
 	defer conn.Close()
 	s := l.svc
 	hctx, done := l.hold(l.ctx)
-	to, err := s.acquire(hctx, l.port)
+	to, err := s.acquire(hctx, l.port, "")
 	done()
 	if err != nil {
 		if l.ctx.Err() == nil {
@@ -353,7 +381,7 @@ func (l *listener) serveRaw(conn net.Conn) {
 		return
 	}
 	defer up.Close()
-	f := s.a.track(&flow{to: to, cancel: cancel})
+	f := s.a.track(&flow{svc: s, to: to, cancel: cancel})
 	defer s.a.untrack(f)
 	stop := context.AfterFunc(ctx, func() { conn.Close(); up.Close() })
 	defer stop()

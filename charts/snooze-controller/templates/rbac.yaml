@@ -14,7 +14,7 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [nodes]
-    verbs: [list, patch]
+    verbs: [get, list, patch]
   - apiGroups: [""]
     resources: [nodes/status, pods/status]
     verbs: [patch]
@@ -70,10 +70,22 @@ rules:
   - apiGroups: [batch]
     resources: [jobs]
     verbs: [get, create, delete]
-  # The reports of the relays and the activator.
+  # The reports of the relays.
   - apiGroups: [coordination.k8s.io]
     resources: [leases]
-    verbs: [get, list]
+    verbs: [list]
+  # The activator's report, and the ports it has to listen on.
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [snooze-activator, snooze-ports]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [snooze-ports]
+    verbs: [update]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
