@@ -3,7 +3,7 @@
 # controllers. The worker node plays the machine: "suspending" it stops its kubelet, and a wake signal
 # for its MAC address starts it again. Nothing on this computer is ever suspended.
 #
-# Needs docker, kind, kubectl and helm. It uses its own kubeconfig and deletes the cluster at the end.
+# Needs Go, docker, kind, kubectl and helm. It uses its own kubeconfig and deletes the cluster at the end.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -20,10 +20,10 @@ finish() {
   if [ $code -ne 0 ]; then
     echo "=== failed ==="
     kubectl get nodes -L snooze/state -o wide || true
-    kubectl describe node "$machine" | sed -n '1,45p' || true
+    kubectl describe node "$machine" | grep -E 'snooze|Ready|Taints|Unschedulable' || true
     kubectl get wakerequests,wakepolicies,services,endpointslices,pods,jobs -A || true
-    kubectl get events -A --sort-by=.lastTimestamp | tail -40 || true
-    for app in snooze-controller snooze-activator snooze-relay; do
+    kubectl get events -A --sort-by=.lastTimestamp | grep -v kube-system | tail -40 || true
+    for app in snooze-controller snooze-activator snooze-relay snooze-job; do
       echo "--- $app"
       kubectl -n snooze-system logs -l app.kubernetes.io/name=$app --tail=60 || true
     done
@@ -61,13 +61,13 @@ for node in "$always_on" "$machine"; do docker exec "$node" crictl pull "$app_im
 docker exec "$machine" crictl pull "$job_image"
 
 say "a harmless suspend on the worker"
+CGO_ENABLED=0 GOOS=linux GOARCH=$(docker version -f '{{.Server.Arch}}') go build -o "$work/listen" ./test/kind/listen
+docker cp -q "$work/listen" "$machine:/usr/local/bin/listen"
 docker exec -i "$machine" sh -c 'cat > /usr/local/bin/fake-suspend && chmod +x /usr/local/bin/fake-suspend' <<'S'
 #!/bin/bash
-mac=$(tr -d : < /sys/class/net/eth0/address)
 systemctl stop kubelet
 echo "asleep"
-until socat -u UDP-RECVFROM:9 STDOUT | od -An -v -tx1 | tr -d ' \n' | grep -q "ffffffffffff$mac$mac"; do :; done
-echo "a wake signal for $mac"
+/usr/local/bin/listen "$(cat /sys/class/net/eth0/address)"
 systemctl start kubelet
 S
 docker exec -i "$machine" sh -c 'cat > /etc/systemd/system/systemd-suspend.service && systemctl daemon-reload' <<'S'
@@ -78,7 +78,7 @@ Type=oneshot
 ExecStart=/usr/local/bin/fake-suspend
 TimeoutStartSec=infinity
 S
-docker exec "$machine" sh -c 'command -v socat && systemctl cat systemd-suspend.service suspend.target' >/dev/null
+docker exec "$machine" systemctl cat systemd-suspend.service suspend.target >/dev/null
 
 say "the app, before snooze"
 kubectl create namespace demo

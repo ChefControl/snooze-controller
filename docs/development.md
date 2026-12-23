@@ -41,7 +41,7 @@ export KUBEBUILDER_ASSETS="$(setup-envtest use -p path 1.37.x)"
 go test -race ./test            # LOGS=1 and -v show what the programs log
 ```
 
-With Docker, kind, kubectl and Helm, `test/kind/run.sh` runs everything in a throwaway cluster with its own
+With Go, Docker, kind, kubectl and Helm, `test/kind/run.sh` runs everything in a throwaway cluster with its own
 kubeconfig. There, "suspending" the worker only stops its kubelet, and a real wake signal starts it again.
 
 ## CI and releases
