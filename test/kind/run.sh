@@ -27,7 +27,7 @@ finish() {
       echo "--- $app"
       kubectl -n snooze-system logs -l app.kubernetes.io/name=$app --tail=60 || true
     done
-    docker exec "$machine" journalctl -u systemd-suspend -n 30 --no-pager || true
+    docker exec "$machine" journalctl -u fake-suspend -n 30 --no-pager || true
   fi
   kind delete cluster --name "$cluster" || true
   rm -rf "$work"
@@ -65,12 +65,13 @@ CGO_ENABLED=0 GOOS=linux GOARCH=$(docker version -f '{{.Server.Arch}}') go build
 docker cp -q "$work/listen" "$machine:/usr/local/bin/listen"
 docker exec -i "$machine" sh -c 'cat > /usr/local/bin/fake-suspend && chmod +x /usr/local/bin/fake-suspend' <<'S'
 #!/bin/bash
+set -e
 systemctl stop kubelet
 echo "asleep"
 /usr/local/bin/listen "$(cat /sys/class/net/eth0/address)"
 systemctl start kubelet
 S
-docker exec -i "$machine" sh -c 'cat > /etc/systemd/system/systemd-suspend.service && systemctl daemon-reload' <<'S'
+docker exec -i "$machine" sh -c 'cat > /etc/systemd/system/fake-suspend.service && systemctl daemon-reload' <<'S'
 [Unit]
 Description=Stands in for suspend
 [Service]
@@ -78,7 +79,16 @@ Type=oneshot
 ExecStart=/usr/local/bin/fake-suspend
 TimeoutStartSec=infinity
 S
-docker exec "$machine" systemctl cat systemd-suspend.service suspend.target >/dev/null
+# "systemctl suspend" asks logind, which kind's nodes don't have. So this one command, exactly as the
+# suspend job gives it, starts the stand-in instead. Everything else goes to the real systemctl.
+docker exec -i "$machine" sh -c 'cat > /usr/local/bin/systemctl && chmod +x /usr/local/bin/systemctl' <<'S'
+#!/bin/bash
+if [ "$*" = "suspend --check-inhibitors=no" ]; then
+  exec /usr/bin/systemctl start --no-block fake-suspend.service
+fi
+exec /usr/bin/systemctl "$@"
+S
+docker exec "$machine" systemctl cat fake-suspend.service >/dev/null
 
 say "the app, before snooze"
 kubectl create namespace demo
