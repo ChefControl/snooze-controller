@@ -6,6 +6,8 @@ package test
 import (
 	"context"
 	"fmt"
+	"io"
+	"log"
 	"os"
 	"testing"
 
@@ -39,6 +41,9 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	admin.QPS = -1
+	if os.Getenv("LOGS") == "" {
+		log.SetOutput(io.Discard)
+	}
 	code := m.Run()
 	if err := env.Stop(); err != nil {
 		fmt.Fprintln(os.Stderr, "stop the API server:", err)
@@ -50,10 +55,10 @@ func clients(t *testing.T, cfg *rest.Config) (kubernetes.Interface, api.Client) 
 	t.Helper()
 	cs, err := kubernetes.NewForConfig(cfg)
 	check(t, err)
-	dyn, err := dynamic.NewForConfig(cfg)
-	check(t, err)
-	return cs, api.Client{Dynamic: dyn}
+	return cs, api.Client{Dynamic: dynamicFor(cfg)}
 }
+
+func dynamicFor(cfg *rest.Config) dynamic.Interface { return dynamic.NewForConfigOrDie(cfg) }
 
 func check(t *testing.T, err error) {
 	t.Helper()
