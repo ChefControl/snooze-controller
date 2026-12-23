@@ -1,7 +1,9 @@
 package controller
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
@@ -130,8 +132,13 @@ func TestServicesThatCannotBeManaged(t *testing.T) {
 			}
 			l, err := w.cs.CoreV1().Events("video").List(ctx, metav1.ListOptions{})
 			check(t, err)
-			if len(l.Items) != 1 {
+			if len(l.Items) != 1 || !strings.Contains(l.Items[0].Message, c.want) {
 				t.Errorf("%d warnings: %+v", len(l.Items), l.Items)
+			}
+			check(t, w.dyn.Resource(api.WakePolicies).Namespace("video").Delete(ctx, "encoder", metav1.DeleteOptions{}))
+			w.pass()
+			if len(w.c.policyProblems) != 0 {
+				t.Error("the problem outlived its policy")
 			}
 		})
 	}
@@ -158,5 +165,38 @@ func TestPortsAreNeverShared(t *testing.T) {
 	}
 	if len(seen) != 6 {
 		t.Errorf("%d ports, want 6", len(seen))
+	}
+}
+
+// A problem with one service must not stop the others.
+func TestOneBadServiceDoesNotStopTheOthers(t *testing.T) {
+	w := newWorld(t)
+	w.activatorPod("192.0.2.20")
+	for _, name := range []string{"a", "b"} {
+		w.service(name, nil)
+		w.policy(name, api.WakePolicySpec{Selector: map[string]string{"app": name}, Service: name})
+	}
+	w.service("a-snooze", nil) // somebody else's
+	w.pass()
+	if len(w.getService("a").Spec.Selector) == 0 || len(w.getService("a-snooze").Spec.Selector) == 0 {
+		t.Error("a service was taken over although its internal name is in use")
+	}
+	if len(w.getService("b").Spec.Selector) != 0 {
+		t.Error("the other service was not taken over")
+	}
+}
+
+func TestTheMachineThatRunsSnoozeNeverSleeps(t *testing.T) {
+	w := newWorld(t)
+	w.activatorPod("192.0.2.20")
+	p, err := w.cs.CoreV1().Pods("snooze-system").Get(ctx, "activator", metav1.GetOptions{})
+	check(t, err)
+	p.Spec.NodeName = "gpu"
+	_, err = w.cs.CoreV1().Pods("snooze-system").Update(ctx, p, metav1.UpdateOptions{})
+	check(t, err)
+	w.run(10 * time.Minute)
+	w.want(Awake, "the activator runs on it")
+	if w.events("CannotWake") == 0 {
+		t.Error("no warning")
 	}
 }

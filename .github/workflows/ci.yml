@@ -32,10 +32,18 @@ jobs:
           helm template t charts/snooze-controller \
             --set policyEditor.aggregate=true --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 >/dev/null
 
+  kind:
+    # Real Kubernetes in containers: a machine falls asleep, a call is held, and a wake signal brings it back.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: test/kind/run.sh
+
   image:
     # Publishes ghcr.io/<owner>/snooze-controller on pushes to main and on v* tags, never on PRs.
     if: github.event_name == 'push'
-    needs: test
+    needs: [test, kind]
     runs-on: ubuntu-latest
     permissions:
       contents: read

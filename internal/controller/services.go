@@ -47,12 +47,14 @@ func (c *Controller) syncServices(ctx context.Context, policies []api.WakePolicy
 	if err != nil {
 		return err
 	}
+	c.forgetPolicies(policies)
 	managed := map[string]bool{}
 	var errs []error
 	for i := range policies {
 		p := &policies[i]
 		key := p.Namespace + "/" + p.Spec.Service
 		if p.Spec.Service == "" {
+			c.warnPolicy(ctx, p, "")
 			continue
 		}
 		if api.PolicyFor(policies, p.Namespace, p.Spec.Service) != p {

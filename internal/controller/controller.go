@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -522,6 +523,17 @@ func (c *Controller) warnPolicy(ctx context.Context, p *api.WakePolicy, msg stri
 		c.kube.event(ctx, corev1.ObjectReference{APIVersion: p.APIVersion, Kind: p.Kind, Namespace: p.Namespace, Name: p.Name, UID: p.UID},
 			corev1.EventTypeWarning, "PolicyProblem", msg)
 	}
+}
+
+// forgetPolicies drops the problems of policies that are gone.
+func (c *Controller) forgetPolicies(policies []api.WakePolicy) {
+	exists := map[string]bool{}
+	for _, p := range policies {
+		exists[p.Namespace+"/"+p.Name] = true
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	maps.DeleteFunc(c.policyProblems, func(key string, _ problem) bool { return !exists[key] })
 }
 
 // settleProblems forgets the problems that this pass no longer found.

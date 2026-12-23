@@ -5,7 +5,7 @@ Machines sleep until something needs them, stay awake for as long as it does, an
 > [!IMPORTANT]
 > **A machine is awake while at least one wake request names it. When none are left, it goes to sleep.**
 
-This is a proposal, and nothing here is built yet. For how snooze works today, see [Architecture](../architecture.md).
+All six steps are built. For how snooze works in detail, see [Architecture](../architecture.md). Where the code differs from this design, [Built differently](#built-differently) says how and why. The parts that need real hardware at a second site are [still open](#still-open).
 
 - **Generic.** The core knows machines and wake requests. It knows nothing about LLMs.
 - **No guessed durations.** A request lasts as long as the reason behind it is true.
@@ -13,7 +13,7 @@ This is a proposal, and nothing here is built yet. For how snooze works today, s
 - **Deciding and waking are separate.** The controller only decides. A relay on each network does the waking.
 - **Reality wins.** States follow what a machine is actually doing, not what the controller last did to it.
 
-**Contents:** [The whole picture](#the-whole-picture) · [Two objects](#the-two-objects) · [Four reasons](#four-reasons-to-be-awake) · [Activator](#the-activator) · [Busy probe](#the-busy-probe) · [Start to finish](#from-start-to-finish) · [Relays](#wake-relays) · [Sleeping safely](#going-to-sleep-safely) · [States](#the-states) · [What runs where](#what-runs-where) · [Failures](#when-something-fails) · [Access](#who-can-do-what) · [Build order](#build-order) · [Moving over](#moving-over-from-version-03) · [Still open](#still-open) · [All fields](#appendix-all-fields)
+**Contents:** [The whole picture](#the-whole-picture) · [Two objects](#the-two-objects) · [Four reasons](#four-reasons-to-be-awake) · [Activator](#the-activator) · [Busy probe](#the-busy-probe) · [Start to finish](#from-start-to-finish) · [Relays](#wake-relays) · [Sleeping safely](#going-to-sleep-safely) · [States](#the-states) · [What runs where](#what-runs-where) · [Failures](#when-something-fails) · [Access](#who-can-do-what) · [Build order](#build-order) · [Moving over](#moving-over-from-version-03) · [Built differently](#built-differently) · [Still open](#still-open) · [All fields](#appendix-all-fields)
 
 ## The whole picture
 
@@ -323,14 +323,32 @@ Some machines run Linux for the cluster and Windows for their owner. A wake sign
 | The off switch (`snooze/enabled=false`) | Stays. The machine is then never suspended |
 | The daily stay-awake window (`snooze/stay-awake`) | Dropped. A scheduled job or a manual request does the same |
 
+## Built differently
+
+Nothing in the design turned out to be impossible. These are the places where the code does more, or fills in a detail:
+
+| Topic | What was built | Why |
+|---|---|---|
+| API group | `snooze.chefcontrol.github.io/v1alpha1` | An API group must look like a domain name. This one belongs to the project |
+| Pointing a service at the activator | The controller takes the selector out of the normal service, creates the internal one, and undoes both when the policy goes away | You only write the policy, and callers keep the service's name and address |
+| "In use until it hears otherwise" | The activator writes when each service was last used, then renews a Lease. A traffic request ends only when that Lease is a quiet time newer than the last use | The controller can tell "quiet" from "the activator is gone", also after a restart of either |
+| Closing the gate before a sleep | The readiness gate is no longer closed. The node is marked `snooze/blocked`, and the activator checks that | The activator is the only way in, so the pods don't have to change |
+| Relays | One that can't report stops sending. One on a machine that can sleep doesn't count as alive | What it last saw may be old, and nothing would wake that machine |
+| Machine that runs snooze | It never sleeps, with a warning | Nothing would be left to wake it |
+| Probes that run a command | The activator waits for the result to change after the wake, or for as long as a failure would take to show | Kubernetes doesn't record each result, only changes |
+| Retries after a failed wake | After 2, 4, 8 minutes and so on, up to an hour. A new request is tried at once | "Growing pauses" needed numbers |
+| Suspend job | It is given up after 40 seconds | One that starts late could suspend a machine that was just woken |
+| Daily reminder | Also for a job or busy pod that has lasted a day | It finds stuck ones too |
+| Time between busy questions | The field is `busyProbe.interval` | The design didn't name it |
+
 ## Still open
 
-**How do distant machines join?** They connect to the control plane over a private network such as Tailscale. Two things need testing before step 5:
+**How do distant machines join?** They connect to the control plane over a private network such as Tailscale. The relay for other zones is built and tested with several zones in one test cluster. Two things still need testing on real machines at a second site:
 
 - **Both directions.** The remote machine must reach the control plane's node address, and the control plane must reach the remote machine.
 - **Packet size.** Tailscale carries packets of up to 1280 bytes, and a k3s network normally uses 1450. Without a smaller setting, large transfers can hang while small ones work.
 
-Steps 1 to 4 don't depend on this.
+Machines on the controller's own network don't depend on this.
 
 ## Appendix: all fields
 
@@ -355,4 +373,4 @@ A wake request belongs to the whole cluster, because machines do. A wake policy 
 | `spec.service` | For traffic | The service that goes through the activator |
 | `spec.quietTime` | Optional, `20m` | How long the service must be unused before its request ends |
 | `spec.ignorePaths` | Optional | Web paths that never wake the machine or count as use, such as `/health` |
-| `spec.busyProbe` | Optional | `path` and `port` to ask "are you busy?", every 30 seconds unless changed |
+| `spec.busyProbe` | Optional | `path` and `port` to ask "are you busy?", every 30 seconds unless `interval` says otherwise |
