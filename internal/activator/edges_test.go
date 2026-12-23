@@ -29,6 +29,8 @@ func ok(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "ok") }
 // blockedLive makes the API server say that the machine is about to sleep, while the watch still shows
 // it as awake.
 func (w *world) blockedLive(blocked *atomic.Bool) {
+	w.stop() // the fake API server doesn't take new reactions while it is in use
+	defer w.start()
 	w.cs.PrependReactor("get", "nodes", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		if !blocked.Load() {
 			return false, nil, nil
@@ -48,12 +50,12 @@ func (w *world) blockedLive(blocked *atomic.Bool) {
 func TestNobodySlipsThroughOnAnOldCache(t *testing.T) {
 	var served atomic.Int32
 	w := newWorld(t, webApp(t, func(rw http.ResponseWriter, r *http.Request) { served.Add(1); ok(rw, r) }))
+	var blocked atomic.Bool
+	w.blockedLive(&blocked)
 	w.wake()
 	if a := get(fresh(), "http://"+w.front+"/"); a.body != "ok" { // the pod has passed its check
 		t.Fatalf("%+v", a)
 	}
-	var blocked atomic.Bool
-	w.blockedLive(&blocked)
 	blocked.Store(true)
 	w.deleteRequests()
 	eventually(t, "the activator knows that its request is gone", func() bool {
