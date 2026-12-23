@@ -17,7 +17,7 @@ spec:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
     spec:
       serviceAccountName: {{ include "snooze.name" . }}
-      # Host network: wake packets are LAN broadcasts, and the probe reaches pod IPs over the CNI.
+      # Host network: /auth only answers callers on its own host.
       hostNetwork: true
       dnsPolicy: ClusterFirstWithHostNet
       {{- with .Values.nodeSelector }}
@@ -26,10 +26,14 @@ spec:
       {{- with .Values.tolerations }}
       tolerations: {{- toYaml . | nindent 8 }}
       {{- end }}
+      securityContext: {{- include "snooze.podSecurity" . | nindent 8 }}
       containers:
         - name: controller
           image: {{ include "snooze.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - name: SNOOZE_IMAGE # for the MAC lookup job
+              value: {{ include "snooze.image" . }}
           envFrom:
             - configMapRef:
                 name: {{ include "snooze.name" . }}
@@ -44,4 +48,5 @@ spec:
             httpGet:
               path: /healthz
               port: {{ .Values.port }}
+          securityContext: {{- include "snooze.containerSecurity" . | nindent 12 }}
           resources: {{- toYaml .Values.resources | nindent 12 }}

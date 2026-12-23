@@ -1,0 +1,25 @@
+package api
+
+// Labels and annotations that more than one of snooze's programs reads.
+const (
+	LabelEnabled = "snooze/enabled" // on a machine: "true" lets snooze suspend it
+	LabelState   = "snooze/state"   // on a machine: awake, snoozing or waking, written by the controller
+	LabelRelay   = "snooze/relay"   // on an always-on node: "true" runs a relay there. Also on the relays' Leases
+	LabelZone    = "topology.kubernetes.io/zone"
+
+	AnnoSince    = "snooze/since"     // when the machine entered its state
+	AnnoMAC      = "snooze/mac"       // set by hand; wins over the found one
+	AnnoFoundMAC = "snooze/found-mac" // written by the controller after a lookup
+
+	StateAwake    = "awake"
+	StateSnoozing = "snoozing"
+	StateWaking   = "waking"
+)
+
+// MAC is the address to wake a machine with, given its annotations.
+func MAC(annotations map[string]string) string {
+	if m := annotations[AnnoMAC]; m != "" {
+		return m
+	}
+	return annotations[AnnoFoundMAC]
+}

@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -132,16 +131,6 @@ func TestSwitchedOffIsNeverSuspended(t *testing.T) {
 	w.want(Awake, "snooze/enabled=false")
 }
 
-func TestNoMACNeverSleeps(t *testing.T) {
-	w := newWorld(t)
-	w.patchNode(`{"metadata":{"annotations":{"snooze/mac":null}}}`)
-	w.run(59 * time.Minute)
-	w.want(Awake, "it could not be woken")
-	if n := w.events("CannotWake"); n != 1 {
-		t.Errorf("%d warnings in an hour, want 1", n)
-	}
-}
-
 func TestRequestsForUnknownMachines(t *testing.T) {
 	w := newWorld(t)
 	r := api.NewRequest("typo", maintenance)
@@ -233,9 +222,8 @@ func TestCrashWhileSuspending(t *testing.T) {
 }
 
 func TestSuspendJob(t *testing.T) {
-	w := newWorld(t)
-	check(t, w.c.kube.CreateJob(ctx, "gpu"))
-	var j *batchv1.Job = w.suspendJob()
+	k := Kube{}
+	j := k.suspendJob("gpu")
 	cmd := strings.Join(j.Spec.Template.Spec.Containers[0].Command, " ")
 	if !strings.HasSuffix(cmd, "systemctl suspend --check-inhibitors=no") {
 		t.Errorf("logins must not block sleep: %s", cmd)

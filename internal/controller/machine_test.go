@@ -26,6 +26,7 @@ func TestDecide(t *testing.T) {
 		{"quiet for less than the grace time", awake, func(o *Observation) { o.QuietFor = 59 * time.Second }, None},
 		{"switched off", awake, func(o *Observation) { o.Enabled = false }, None},
 		{"could not be woken again", awake, func(o *Observation) { o.CannotWake = "no relay" }, None},
+		{"a MAC lookup is running", awake, func(o *Observation) { o.Occupied = true }, None},
 		{"silent briefly (reboot)", awake, func(o *Observation) { o.Answering, o.SilentFor = false, 59*time.Second }, None},
 		{"silent too long (powered off, Windows)", awake, func(o *Observation) { o.Answering, o.SilentFor = false, time.Minute }, MarkSnoozing},
 		{"powered off while switched off", awake, func(o *Observation) { o.Enabled, o.Answering, o.SilentFor = false, false, time.Minute }, MarkSnoozing},
@@ -44,13 +45,13 @@ func TestDecide(t *testing.T) {
 		{"requested just after its job started", asleep, func(o *Observation) { o.Answering, o.JobCreated, o.Requested = true, ago(time.Second), true }, StartWake},
 		{"crashed before the job", asleep, func(o *Observation) { o.Answering, o.JobExists = true, false }, Recover},
 
-		{"not up yet", waking, func(o *Observation) {}, ResendWake},
+		{"not up yet", waking, func(o *Observation) {}, None},
 		{"up", waking, func(o *Observation) { o.Answering, o.LastSeen = true, ago(time.Second) }, FinishWake},
 		{"up, though nobody needs it any more", waking, func(o *Observation) { o.Answering, o.LastSeen, o.Requested = true, ago(time.Second), false }, FinishWake},
-		{"last seen before the wake began", waking, func(o *Observation) { o.Answering, o.LastSeen = true, ago(21*time.Second) }, ResendWake},
+		{"last seen before the wake began", waking, func(o *Observation) { o.Answering, o.LastSeen = true, ago(21*time.Second) }, None},
 		{"may still be on its way to sleep", waking, func(o *Observation) {
 			o.Answering, o.LastSeen, o.JobCreated = true, ago(time.Second), ago(44*time.Second)
-		}, ResendWake},
+		}, None},
 		{"no answer for too long", waking, func(o *Observation) { o.Since = ago(3 * time.Minute) }, WakeFailed},
 	} {
 		c.mod(&c.o)

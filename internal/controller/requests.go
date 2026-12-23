@@ -97,10 +97,12 @@ func (c *Controller) remind(ctx context.Context, n *corev1.Node, r *api.WakeRequ
 // phase says where a request stands, given what its machine is doing after this pass.
 func phase(o Observation, state State) (api.Phase, string) {
 	switch {
+	case state != Awake && o.NoRelay:
+		return api.Waiting, o.CannotWake
+	case state == Snoozing && o.CannotWake != "":
+		return api.Failed, o.CannotWake
 	case state == Waking:
 		return api.Waking, "waking the machine"
-	case state == Snoozing && o.CannotWake != "":
-		return waitOrFail(o), o.CannotWake
 	case state == Snoozing && o.Now.Before(o.RetryAt):
 		return api.Waiting, "the last wake failed; trying again at " + o.RetryAt.UTC().Format("15:04 MST")
 	case state == Snoozing:
@@ -110,5 +112,3 @@ func phase(o Observation, state State) (api.Phase, string) {
 	}
 	return api.Ready, "the machine is awake"
 }
-
-func waitOrFail(o Observation) api.Phase { return api.Failed }

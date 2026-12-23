@@ -39,6 +39,7 @@ type world struct {
 	c      *Controller
 	now    time.Time
 	silent bool // the machine renews no Lease
+	alone  bool // the relay doesn't either
 }
 
 func newWorld(t *testing.T) *world {
@@ -47,17 +48,21 @@ func newWorld(t *testing.T) *world {
 	w := &world{t: t, now: t0}
 	node := &corev1.Node{
 		ObjectMeta: metav1.ObjectMeta{Name: "gpu",
-			Labels:      map[string]string{labelEnabled: "true"},
-			Annotations: map[string]string{annoMAC: "02:00:00:00:00:01"}},
+			Labels:      map[string]string{api.LabelEnabled: "true", api.LabelZone: "site-a"},
+			Annotations: map[string]string{api.AnnoMAC: "02:00:00:00:00:01"}},
 		Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}},
 	}
+	always := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "always-on", Labels: map[string]string{api.LabelZone: "site-a"}}}
+	holder := "always-on"
+	relayLease := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: "snooze-relay-always-on", Namespace: "snooze-system",
+		Labels: map[string]string{api.LabelRelay: "true"}}, Spec: coordinationv1.LeaseSpec{HolderIdentity: &holder}}
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "llm", Namespace: "llm"},
 		Spec:       corev1.PodSpec{NodeName: "gpu", ReadinessGates: []corev1.PodReadinessGate{{ConditionType: gateAwake}}},
 		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
 	}
 	lease := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: "gpu", Namespace: "kube-node-lease"}}
-	w.cs = fake.NewSimpleClientset(node, pod, lease)
+	w.cs = fake.NewSimpleClientset(node, always, relayLease, pod, lease)
 	w.dyn = dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
 		map[schema.GroupVersionResource]string{api.WakeRequests: "WakeRequestList"})
 	// What a real API server does on create.
@@ -82,9 +87,10 @@ func newWorld(t *testing.T) *world {
 // restart gives the cluster a new controller that remembers nothing.
 func (w *world) restart() {
 	w.c = New(Config{Namespace: "snooze-system", Tick: 5 * time.Second, DefaultAfter: 20 * time.Minute,
-		LeaseFreshness: 25 * time.Second, Timing: tm, ResendEvery: 5 * time.Second,
-		Broadcasts: []string{"127.0.0.1"}, MetricsURL: noTraefik(w.t), Entrypoint: "snooze"}, w.cs, w.dyn)
+		LeaseFreshness: 25 * time.Second, Timing: tm,
+		MetricsURL: noTraefik(w.t), Entrypoint: "snooze"}, w.cs, w.dyn)
 	w.c.now = func() time.Time { return w.now }
+	w.c.started = w.now
 }
 
 func check(t *testing.T, err error) {
@@ -97,14 +103,22 @@ func check(t *testing.T, err error) {
 func (w *world) pass() {
 	w.t.Helper()
 	if !w.silent {
-		l, err := w.cs.CoordinationV1().Leases("kube-node-lease").Get(ctx, "gpu", metav1.GetOptions{})
-		check(w.t, err)
-		renew := metav1.NewMicroTime(w.now)
-		l.Spec.RenewTime = &renew
-		_, err = w.cs.CoordinationV1().Leases("kube-node-lease").Update(ctx, l, metav1.UpdateOptions{})
-		check(w.t, err)
+		w.renew("kube-node-lease", "gpu")
+	}
+	if !w.alone {
+		w.renew("snooze-system", "snooze-relay-always-on")
 	}
 	w.c.Pass(ctx)
+}
+
+func (w *world) renew(ns, name string) {
+	w.t.Helper()
+	l, err := w.cs.CoordinationV1().Leases(ns).Get(ctx, name, metav1.GetOptions{})
+	check(w.t, err)
+	now := metav1.NewMicroTime(w.now)
+	l.Spec.RenewTime = &now
+	_, err = w.cs.CoordinationV1().Leases(ns).Update(ctx, l, metav1.UpdateOptions{})
+	check(w.t, err)
 }
 
 // run lets d go by, with a pass every tick, or every 30 seconds to get through long stretches.
@@ -135,7 +149,7 @@ func (w *world) patchNode(body string) {
 
 func (w *world) want(s State, why string) {
 	w.t.Helper()
-	got := State(w.node().Labels[labelState])
+	got := State(w.node().Labels[api.LabelState])
 	if got == "" {
 		got = Awake
 	}
@@ -184,7 +198,7 @@ func (w *world) events(reason string) int {
 
 func (w *world) suspendJob() *batchv1.Job {
 	w.t.Helper()
-	j, err := w.c.kube.GetJob(ctx, "gpu")
+	j, err := w.c.kube.GetJob(ctx, jobName("gpu"))
 	check(w.t, err)
 	return j
 }

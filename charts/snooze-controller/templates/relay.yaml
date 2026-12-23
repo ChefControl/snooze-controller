@@ -1,0 +1,95 @@
+# One relay on each node labelled snooze/relay=true. It sends the wake signals on that node's network.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: snooze-relay
+  labels: {{- include "snooze.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels: {{- include "snooze.selector" (list . "relay") | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "snooze.podLabels" (list . "relay") | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      serviceAccountName: snooze-relay
+      # Host network: wake signals are broadcasts on the local network.
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      nodeSelector:
+        snooze/relay: "true"
+      {{- with .Values.relay.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext: {{- include "snooze.podSecurity" . | nindent 8 }}
+      containers:
+        - name: relay
+          image: {{ include "snooze.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [/snooze-relay]
+          envFrom:
+            - configMapRef:
+                name: {{ include "snooze.name" . }}
+          env:
+            - name: SNOOZE_NODE
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          securityContext: {{- include "snooze.containerSecurity" . | nindent 12 }}
+          resources: {{- toYaml .Values.relay.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: snooze-relay
+  labels: {{- include "snooze.labels" . | nindent 4 }}
+---
+# A relay can read machines and report that it is alive, and nothing else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: snooze-relay
+  labels: {{- include "snooze.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: snooze-relay
+  labels: {{- include "snooze.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: snooze-relay
+subjects:
+  - kind: ServiceAccount
+    name: snooze-relay
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: snooze-relay
+  labels: {{- include "snooze.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: snooze-relay
+  labels: {{- include "snooze.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: snooze-relay
+subjects:
+  - kind: ServiceAccount
+    name: snooze-relay
+    namespace: {{ .Release.Namespace }}

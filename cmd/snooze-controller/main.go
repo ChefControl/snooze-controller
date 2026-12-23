@@ -6,31 +6,18 @@ import (
 	"context"
 	"log"
 	"net/http"
-	"os"
-	"os/signal"
-	"syscall"
 	"time"
 
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/clientcmd"
 
+	"snooze/controller/internal/boot"
 	"snooze/controller/internal/controller"
 )
 
 func main() {
 	cfg := controller.LoadConfig()
-	var rc *rest.Config
-	var err error
-	if kc := os.Getenv("KUBECONFIG"); kc != "" {
-		rc, err = clientcmd.BuildConfigFromFlags("", kc)
-	} else {
-		rc, err = rest.InClusterConfig()
-	}
-	if err != nil {
-		log.Fatal(err)
-	}
+	rc := boot.Cluster()
 	cs, err := kubernetes.NewForConfig(rc)
 	if err != nil {
 		log.Fatal(err)
@@ -48,7 +35,7 @@ func main() {
 		}
 	}()
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	ctx, stop := boot.Context()
 	defer stop()
 	log.Printf("snooze-controller listening on %s, tick %s", cfg.Listen, cfg.Tick)
 	c.Run(ctx)

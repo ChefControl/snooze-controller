@@ -17,6 +17,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
+
+	"snooze/controller/internal/api"
+	"snooze/controller/internal/relay"
 )
 
 type Kube struct {
@@ -27,16 +30,20 @@ type Kube struct {
 func jobName(node string) string { return "snooze-" + node }
 
 func (k *Kube) patchNodeMeta(ctx context.Context, node string, labels, annos map[string]string) error {
-	body, _ := json.Marshal(map[string]any{"metadata": map[string]any{"labels": labels, "annotations": annos}})
+	meta := map[string]any{"annotations": annos}
+	if labels != nil { // a null here would remove every label
+		meta["labels"] = labels
+	}
+	body, _ := json.Marshal(map[string]any{"metadata": meta})
 	_, err := k.c.CoreV1().Nodes().Patch(ctx, node, types.MergePatchType, body, metav1.PatchOptions{})
 	return err
 }
 
 // SetState writes the state, when it started and how many wakes in a row have failed, together.
 func (k *Kube) SetState(ctx context.Context, node string, s State, now time.Time, failures int) error {
-	return k.patchNodeMeta(ctx, node, map[string]string{labelState: string(s)}, map[string]string{
-		annoSince:    now.UTC().Format(time.RFC3339Nano),
-		annoFailures: strconv.Itoa(failures)})
+	return k.patchNodeMeta(ctx, node, map[string]string{api.LabelState: string(s)}, map[string]string{
+		api.AnnoSince: now.UTC().Format(time.RFC3339Nano),
+		annoFailures:  strconv.Itoa(failures)})
 }
 
 func (k *Kube) Cordon(ctx context.Context, node string, on bool) error {
@@ -124,54 +131,83 @@ func (k *Kube) OtherJobsRunning(pods []corev1.Pod) int {
 	return n
 }
 
-func (k *Kube) GetJob(ctx context.Context, node string) (*batchv1.Job, error) {
-	j, err := k.c.BatchV1().Jobs(k.cfg.Namespace).Get(ctx, jobName(node), metav1.GetOptions{})
+// GetJob returns one of snooze's own jobs, or nil.
+func (k *Kube) GetJob(ctx context.Context, name string) (*batchv1.Job, error) {
+	j, err := k.c.BatchV1().Jobs(k.cfg.Namespace).Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return nil, nil
 	}
 	return j, err
 }
 
-func (k *Kube) DeleteJob(ctx context.Context, node string) error {
+func (k *Kube) DeleteJob(ctx context.Context, name string) error {
 	bg := metav1.DeletePropagationBackground
-	err := k.c.BatchV1().Jobs(k.cfg.Namespace).Delete(ctx, jobName(node), metav1.DeleteOptions{PropagationPolicy: &bg})
+	err := k.c.BatchV1().Jobs(k.cfg.Namespace).Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &bg})
 	if apierrors.IsNotFound(err) {
 		return nil
 	}
 	return err
 }
 
-// CreateJob makes the Snooze Job. It can run only once: no retries, no restarts, and it tolerates
-// every taint so it is never evicted and replaced while the node sleeps. It ignores inhibitors, and so
-// logins: only a wake request keeps a machine awake.
-func (k *Kube) CreateJob(ctx context.Context, node string) error {
-	zero := int32(0)
-	priv := true
-	job := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{Name: jobName(node), Namespace: k.cfg.Namespace,
-			Labels: map[string]string{"app.kubernetes.io/name": "snooze-job", "snooze/node": node}},
-		Spec: batchv1.JobSpec{
-			BackoffLimit: &zero,
-			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app.kubernetes.io/name": "snooze-job", "snooze/node": node}},
-				Spec: corev1.PodSpec{
-					NodeName:      node,
-					HostPID:       true,
-					RestartPolicy: corev1.RestartPolicyNever,
-					Tolerations:   []corev1.Toleration{{Operator: corev1.TolerationOpExists}},
-					Containers: []corev1.Container{{
-						Name:            "suspend",
-						Image:           k.cfg.JobImage,
-						ImagePullPolicy: corev1.PullIfNotPresent,
-						Command:         []string{"nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "systemctl", "suspend", "--check-inhibitors=no"},
-						SecurityContext: &corev1.SecurityContext{Privileged: &priv},
-					}},
-				},
-			},
-		},
-	}
-	_, err := k.c.BatchV1().Jobs(k.cfg.Namespace).Create(ctx, job, metav1.CreateOptions{})
+func (k *Kube) CreateJob(ctx context.Context, j *batchv1.Job) error {
+	_, err := k.c.BatchV1().Jobs(k.cfg.Namespace).Create(ctx, j, metav1.CreateOptions{})
 	return err
+}
+
+// ownJob is a job of snooze's own on one machine. It tolerates every taint, and has no access to the
+// cluster.
+func (k *Kube) ownJob(name, node string, spec corev1.PodSpec) *batchv1.Job {
+	no := false
+	labels := map[string]string{"app.kubernetes.io/name": "snooze-job"}
+	spec.NodeName = node
+	spec.RestartPolicy = corev1.RestartPolicyNever
+	spec.Tolerations = []corev1.Toleration{{Operator: corev1.TolerationOpExists}}
+	spec.AutomountServiceAccountToken = &no
+	return &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: k.cfg.Namespace, Labels: labels},
+		Spec:       batchv1.JobSpec{Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}, Spec: spec}},
+	}
+}
+
+// suspendJob makes the Snooze Job. It can run only once: no retries, no restarts, and it is never
+// evicted and replaced while the node sleeps. It ignores inhibitors, and so logins: only a wake
+// request keeps a machine awake.
+func (k *Kube) suspendJob(node string) *batchv1.Job {
+	zero, yes := int32(0), true
+	j := k.ownJob(jobName(node), node, corev1.PodSpec{
+		HostPID: true,
+		Containers: []corev1.Container{{
+			Name:            "suspend",
+			Image:           k.cfg.JobImage,
+			ImagePullPolicy: corev1.PullIfNotPresent,
+			Command:         []string{"nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "systemctl", "suspend", "--check-inhibitors=no"},
+			SecurityContext: &corev1.SecurityContext{Privileged: &yes},
+		}},
+	})
+	j.Spec.BackoffLimit = &zero
+	return j
+}
+
+// LiveRelays lists the zones that have a relay which reported lately. A relay on a machine that can
+// itself sleep doesn't count: nothing would be left to wake that machine.
+func (k *Kube) LiveRelays(ctx context.Context, nodes []corev1.Node, now time.Time) (map[string]bool, error) {
+	l, err := k.c.CoordinationV1().Leases(k.cfg.Namespace).List(ctx, metav1.ListOptions{LabelSelector: api.LabelRelay})
+	if err != nil {
+		return nil, err
+	}
+	alive := map[string]bool{}
+	for _, r := range l.Items {
+		if r.Spec.HolderIdentity != nil && r.Spec.RenewTime != nil && now.Sub(r.Spec.RenewTime.Time).Abs() < relay.Alive {
+			alive[*r.Spec.HolderIdentity] = true
+		}
+	}
+	zones := map[string]bool{}
+	for _, n := range nodes {
+		if z := n.Labels[api.LabelZone]; z != "" && alive[n.Name] && n.Labels[api.LabelEnabled] != "true" {
+			zones[z] = true
+		}
+	}
+	return zones, nil
 }
 
 // Answering: Ready, and the kubelet renewed its Lease recently. The Ready condition alone

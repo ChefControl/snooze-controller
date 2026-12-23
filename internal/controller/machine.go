@@ -1,15 +1,19 @@
 package controller
 
-import "time"
+import (
+	"time"
+
+	"snooze/controller/internal/api"
+)
 
 // State is the value of the snooze/state node label. It says what the machine is doing, and nothing
 // about whether the pods on it are healthy.
 type State string
 
 const (
-	Awake    State = "awake"
-	Snoozing State = "snoozing"
-	Waking   State = "waking"
+	Awake    State = api.StateAwake
+	Snoozing State = api.StateSnoozing
+	Waking   State = api.StateWaking
 )
 
 // Observation is everything the controller knows about one machine on one pass.
@@ -24,8 +28,10 @@ type Observation struct {
 	SilentFor  time.Duration // how long the controller has seen it not answering; 0 while it answers
 	Requested  bool          // at least one wake request names it
 	QuietFor   time.Duration // how long none has
+	Occupied   bool          // something of snooze's own still runs on it; it never sleeps through that
 	RetryAt    time.Time     // after a failed wake, when to try again; zero: at once
 	CannotWake string        // why it can't be woken right now; empty if it can
+	NoRelay    bool          // that reason is a missing relay, which can come back by itself
 	JobExists  bool
 	JobCreated time.Time
 	Marked     bool // MaintenanceInProgress=True: the controller's own sign that it suspended the machine
@@ -46,7 +52,6 @@ const (
 	None         Action = iota
 	StartSnooze         // awake -> snoozing
 	StartWake           // snoozing -> waking
-	ResendWake          // waking: send another packet (the loop throttles it)
 	FinishWake          // waking -> awake
 	Recover             // snoozing -> awake: the machine never slept, or woke on its own
 	WakeFailed          // waking -> snoozing
@@ -55,7 +60,7 @@ const (
 )
 
 func (a Action) String() string {
-	return [...]string{"None", "StartSnooze", "StartWake", "ResendWake", "FinishWake", "Recover", "WakeFailed", "Repair", "MarkSnoozing"}[a]
+	return [...]string{"None", "StartSnooze", "StartWake", "FinishWake", "Recover", "WakeFailed", "Repair", "MarkSnoozing"}[a]
 }
 
 // Decide is the whole state machine: a machine is awake while at least one wake request names it.
@@ -79,7 +84,7 @@ func Decide(o Observation, t Timing) Action {
 		if o.Now.Sub(o.Since) >= t.Deadline {
 			return WakeFailed
 		}
-		return ResendWake
+		return None
 	default: // awake, or a missing or unknown label
 		// Labelled awake, yet the Snooze Job or the maintenance condition is still there. The label
 		// was changed behind the controller's back (by hand, or by an agent re-applying node labels
@@ -99,7 +104,7 @@ func Decide(o Observation, t Timing) Action {
 			return None
 		}
 		// A machine that can't be woken again never sleeps.
-		if !o.Enabled || o.Requested || o.CannotWake != "" || o.QuietFor < t.Grace {
+		if !o.Enabled || o.Requested || o.Occupied || o.CannotWake != "" || o.QuietFor < t.Grace {
 			return None
 		}
 		return StartSnooze

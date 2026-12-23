@@ -8,8 +8,11 @@ Put both Middlewares, in this order, on the Traefik entrypoint that serves {{ .V
 
 Snooze doesn't check who is calling: anyone who reaches the entrypoint can wake the machine.
 
-Label the node to let it snooze, and give it its MAC address:
-  kubectl label node {{ .Values.traefik.wake.node | default "<node>" }} snooze/enabled=true
-  kubectl annotate node {{ .Values.traefik.wake.node | default "<node>" }} snooze/mac=<aa:bb:cc:dd:ee:ff>
+1. Give every node its zone (one zone is one local network), if it has none yet:
+  kubectl label node <node> topology.kubernetes.io/zone=<site>
+2. Run a wake relay on an always-on node in each zone:
+  kubectl label node <always-on node> snooze/relay=true
+3. Let a machine sleep. Its MAC address is looked up while it is awake:
+  kubectl label node {{ .Values.traefik.wake.node | default "<machine>" }} snooze/enabled=true
 
 Docs: https://github.com/ChefControl/snooze-controller/tree/main/docs

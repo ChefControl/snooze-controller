@@ -10,7 +10,6 @@ image:
   pullPolicy: IfNotPresent
 
 # nodeSelector places the controller on an always-on node, normally the control plane.
-# It runs on the host network: Wake-on-LAN packets are LAN broadcasts.
 nodeSelector: {}
 
 # tolerations let it run on a control-plane node.
@@ -20,7 +19,6 @@ tolerations:
     effect: NoSchedule
 
 # config sets any SNOOZE_* environment variable (see docs/configuration.md), for example:
-#   SNOOZE_BROADCAST: 192.0.2.255,255.255.255.255
 #   SNOOZE_ALLOW_CIDRS: 10.42.0.0/24
 config: {}
 
@@ -51,3 +49,19 @@ resources:
     memory: 32Mi
   limits:
     memory: 128Mi
+
+# relay sends the wake signals. One runs on every node labelled snooze/relay=true: label one always-on
+# node on each network that has machines to wake.
+relay:
+  # relay.tolerations let it run on a control-plane node.
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
+  # relay.resources for the relay container.
+  resources:
+    requests:
+      cpu: 5m
+      memory: 24Mi
+    limits:
+      memory: 96Mi

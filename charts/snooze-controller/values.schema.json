@@ -42,7 +42,12 @@
       "additionalProperties": false
     },
     "port": {"type": "integer", "minimum": 1, "maximum": 65535},
-    "resources": {"type": "object"}
+    "resources": {"type": "object"},
+    "relay": {
+      "type": "object",
+      "properties": {"tolerations": {"type": "array"}, "resources": {"type": "object"}},
+      "additionalProperties": false
+    }
   },
   "additionalProperties": false
 }
