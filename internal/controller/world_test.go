@@ -93,9 +93,8 @@ func newWorld(t *testing.T) *world {
 
 // restart gives the cluster a new controller that remembers nothing.
 func (w *world) restart() {
-	w.c = New(Config{Namespace: "snooze-system", Tick: 5 * time.Second, DefaultAfter: 20 * time.Minute,
-		LeaseFreshness: 25 * time.Second, Timing: tm,
-		MetricsURL: noTraefik(w.t), Entrypoint: "snooze"}, w.cs, w.dyn)
+	w.c = New(Config{Namespace: "snooze-system", Tick: 5 * time.Second,
+		LeaseFreshness: 25 * time.Second, Timing: tm}, w.cs, w.dyn)
 	w.c.now = func() time.Time { return w.now }
 	w.c.started = w.now
 	w.c.askBusy = func(context.Context, string) (bool, string) {

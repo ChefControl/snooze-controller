@@ -2,13 +2,9 @@ package controller
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -111,27 +107,21 @@ func (k *Kube) PodsOnNode(ctx context.Context, node string) ([]corev1.Pod, error
 	return l.Items, nil
 }
 
-// SetGates sets the snooze/awake readiness gate on every gated pod on the node.
-// Pods already at the value are skipped.
-func (k *Kube) SetGates(ctx context.Context, pods []corev1.Pod, value bool, now time.Time) (int, error) {
-	want := corev1.ConditionFalse
-	if value {
-		want = corev1.ConditionTrue
-	}
-	n := 0
+// OpenGates opens the snooze/awake readiness gate of the pods that have one. Version 0.3 closed it while
+// a machine slept. Nothing needs it any more, but a pod that still has it is only ready once it is open.
+func (k *Kube) OpenGates(ctx context.Context, pods []corev1.Pod, now time.Time) error {
 	for i := range pods {
 		p := &pods[i]
-		if !hasGate(p) || p.DeletionTimestamp != nil || gateValue(p) == want {
+		if !hasGate(p) || p.DeletionTimestamp != nil || gateValue(p) == corev1.ConditionTrue {
 			continue
 		}
 		body, _ := json.Marshal(map[string]any{"status": map[string]any{"conditions": []any{map[string]any{
-			"type": gateAwake, "status": string(want), "lastTransitionTime": metav1.NewTime(now)}}}})
+			"type": gateAwake, "status": "True", "lastTransitionTime": metav1.NewTime(now)}}}})
 		if _, err := k.c.CoreV1().Pods(p.Namespace).Patch(ctx, p.Name, types.StrategicMergePatchType, body, metav1.PatchOptions{}, "status"); err != nil && !apierrors.IsNotFound(err) {
-			return n, fmt.Errorf("gate %s/%s: %w", p.Namespace, p.Name, err)
+			return fmt.Errorf("gate %s/%s: %w", p.Namespace, p.Name, err)
 		}
-		n++
 	}
-	return n, nil
+	return nil
 }
 
 // Jobs lists every job in the cluster by namespace/name.
@@ -245,47 +235,35 @@ func (k *Kube) Answering(ctx context.Context, n *corev1.Node, now time.Time) (ti
 	return l.Spec.RenewTime.Time, ready && now.Sub(l.Spec.RenewTime.Time) < k.cfg.LeaseFreshness
 }
 
-// Probe runs a pod's snooze/probe annotation ("http://:8080/v1/chat/completions"; the pod IP is
-// filled in), a 1-token generation. Without one it passes.
-func (k *Kube) Probe(ctx context.Context, p *corev1.Pod) (bool, string) {
-	url := p.Annotations[annoProbe]
-	if url == "" || p.DeletionTimestamp != nil {
-		return true, ""
+// ActivatorReport is when the activator last reported, by its own clock; zero if it never did.
+func (k *Kube) ActivatorReport(ctx context.Context) (time.Time, error) {
+	l, err := k.c.CoordinationV1().Leases(k.cfg.Namespace).Get(ctx, api.ActivatorLease, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) || err == nil && l.Spec.RenewTime == nil {
+		return time.Time{}, nil
 	}
-	if p.Status.PodIP == "" {
-		return false, p.Name + ": no pod IP"
-	}
-	url = strings.Replace(url, "://:", "://"+p.Status.PodIP+":", 1)
-	ctx, cancel := context.WithTimeout(ctx, k.cfg.ProbeTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(k.cfg.ProbeBody))
 	if err != nil {
-		return false, p.Name + ": " + err.Error()
+		return time.Time{}, err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return false, p.Name + ": " + err.Error()
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return false, fmt.Sprintf("%s: HTTP %d", p.Name, resp.StatusCode)
-	}
-	return true, ""
+	return l.Spec.RenewTime.Time, nil
 }
 
+// Event records something about a machine.
 func (k *Kube) Event(ctx context.Context, n *corev1.Node, typ, reason, msg string) {
-	b := make([]byte, 6)
-	rand.Read(b)
-	now := metav1.Now()
+	k.event(ctx, corev1.ObjectReference{Kind: "Node", Name: n.Name, UID: n.UID, APIVersion: "v1"}, typ, reason, msg)
+}
+
+func (k *Kube) event(ctx context.Context, about corev1.ObjectReference, typ, reason, msg string) {
+	now, ns := metav1.Now(), about.Namespace
+	if ns == "" {
+		ns = metav1.NamespaceDefault
+	}
 	ev := &corev1.Event{
-		ObjectMeta:     metav1.ObjectMeta{Name: n.Name + "." + hex.EncodeToString(b), Namespace: "default"},
-		InvolvedObject: corev1.ObjectReference{Kind: "Node", Name: n.Name, UID: n.UID, APIVersion: "v1"},
-		Reason:         reason, Message: msg, Type: typ, Count: 1,
+		ObjectMeta:     metav1.ObjectMeta{Name: api.Name(about.Name, 253, now.Format(time.RFC3339Nano), reason), Namespace: ns},
+		InvolvedObject: about, Reason: reason, Message: msg, Type: typ, Count: 1,
 		FirstTimestamp: now, LastTimestamp: now,
 		Source: corev1.EventSource{Component: "snooze-controller"},
 	}
-	if _, err := k.c.CoreV1().Events("default").Create(ctx, ev, metav1.CreateOptions{}); err != nil {
-		logf("event %s on %s: %v", reason, n.Name, err)
+	if _, err := k.c.CoreV1().Events(ns).Create(ctx, ev, metav1.CreateOptions{}); err != nil {
+		logf("event %s on %s: %v", reason, about.Name, err)
 	}
 }

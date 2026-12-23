@@ -6,6 +6,7 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"os"
 	"time"
 
 	"k8s.io/client-go/dynamic"
@@ -18,6 +19,11 @@ import (
 func main() {
 	cfg := controller.LoadConfig()
 	rc := boot.Cluster()
+	for name, why := range controller.Dropped {
+		if os.Getenv(name) != "" {
+			log.Printf("%s no longer does anything: %s", name, why)
+		}
+	}
 	cs, err := kubernetes.NewForConfig(rc)
 	if err != nil {
 		log.Fatal(err)

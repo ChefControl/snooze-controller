@@ -31,7 +31,7 @@ func TestTheOneRule(t *testing.T) {
 	w.run(20 * time.Second)
 	w.want(Snoozing, "a minute without requests")
 	n := w.node()
-	if w.suspendJob() == nil || !n.Spec.Unschedulable || !maintenanceOn(n) || w.gate() != corev1.ConditionFalse {
+	if w.suspendJob() == nil || !n.Spec.Unschedulable || !maintenanceOn(n) {
 		t.Error("the machine was not put to sleep completely")
 	}
 

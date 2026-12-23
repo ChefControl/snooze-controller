@@ -34,7 +34,7 @@ func TestRelaysInSeveralZones(t *testing.T) {
 	r, err := c.CreateRequest(ctx, api.NewRequest(b.name, api.Because{Manual: "maintenance"}))
 	check(t, err)
 	eventually(t, "the machine at site B wakes", func() bool { return b.state() == api.StateAwake && must(t, c, r.Name).Status.Phase == api.Ready })
-	if !a.isAsleep() || a.signals > 0 {
+	if signals, _ := a.counts(); !a.isAsleep() || signals > 0 {
 		t.Error("the machine at site A was woken too")
 	}
 	stopB()

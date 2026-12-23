@@ -60,10 +60,14 @@ func (c Client) CreateRequest(ctx context.Context, r *WakeRequest) (*WakeRequest
 	return From[WakeRequest](u)
 }
 
-// DeleteRequest deletes exactly the request that was looked at, never a newer one of the same name.
+// DeleteRequest deletes the request as it was read. If it changed since, for instance because the
+// service was used again, that is a conflict and it stays.
 func (c Client) DeleteRequest(ctx context.Context, r *WakeRequest) error {
-	uid := r.UID
-	return c.Dynamic.Resource(WakeRequests).Delete(ctx, r.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}})
+	pre := &metav1.Preconditions{UID: &r.UID}
+	if r.ResourceVersion != "" {
+		pre.ResourceVersion = &r.ResourceVersion
+	}
+	return c.Dynamic.Resource(WakeRequests).Delete(ctx, r.Name, metav1.DeleteOptions{Preconditions: pre})
 }
 
 // PatchStatus merges only the fields set in s, so the controller and the activator can each write

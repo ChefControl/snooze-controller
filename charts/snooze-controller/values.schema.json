@@ -19,30 +19,21 @@
       "propertyNames": {"pattern": "^SNOOZE_[A-Z_]+$"},
       "additionalProperties": {"type": ["string", "number", "boolean"]}
     },
-    "traefik": {
+    "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+    "resources": {"type": "object"},
+    "activator": {
       "type": "object",
       "properties": {
-        "enabled": {"type": "boolean"},
-        "wake": {
-          "type": "object",
-          "properties": {"name": {"type": "string", "minLength": 1}, "node": {"type": "string"}},
-          "additionalProperties": false
-        },
-        "hold": {
-          "type": "object",
-          "properties": {
-            "name": {"type": "string", "minLength": 1},
-            "attempts": {"type": "integer", "minimum": 1},
-            "initialInterval": {"type": "string"},
-            "timeout": {"type": "string"}
-          },
-          "additionalProperties": false
-        }
+        "port": {"type": "integer", "minimum": 1, "maximum": 19999},
+        "resources": {"type": "object"}
       },
       "additionalProperties": false
     },
-    "port": {"type": "integer", "minimum": 1, "maximum": 65535},
-    "resources": {"type": "object"},
+    "policyEditor": {
+      "type": "object",
+      "properties": {"create": {"type": "boolean"}, "aggregate": {"type": "boolean"}},
+      "additionalProperties": false
+    },
     "relay": {
       "type": "object",
       "properties": {"tolerations": {"type": "array"}, "resources": {"type": "object"}},

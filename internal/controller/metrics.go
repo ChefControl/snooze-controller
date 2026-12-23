@@ -36,6 +36,9 @@ func (c *Controller) ServeMetrics(w http.ResponseWriter, r *http.Request) {
 			problems = append(problems, fmt.Sprintf("snooze_problem{node=%q,reason=%q} 1", n, reason))
 		}
 	}
+	for policy := range c.policyProblems {
+		problems = append(problems, fmt.Sprintf("snooze_problem{policy=%q,reason=\"PolicyProblem\"} 1", policy))
+	}
 	for _, g := range []struct {
 		name  string
 		lines []string

@@ -29,6 +29,7 @@ type Observation struct {
 	Requested  bool          // at least one wake request names it
 	QuietFor   time.Duration // how long none has
 	Occupied   bool          // something of snooze's own still runs on it; it never sleeps through that
+	Failures   int           // failed wakes in a row
 	RetryAt    time.Time     // after a failed wake, when to try again; zero: at once
 	CannotWake string        // why it can't be woken right now; empty if it can
 	NoRelay    bool          // that reason is a missing relay, which can come back by itself

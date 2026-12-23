@@ -100,6 +100,22 @@ func (p *WakePolicy) Covers(namespace string, l map[string]string) bool {
 	return p.Namespace == namespace && len(p.Spec.Selector) > 0 && labels.SelectorFromSet(p.Spec.Selector).Matches(labels.Set(l))
 }
 
+// PolicyFor picks the policy that manages a service: the oldest, if there are several.
+func PolicyFor(policies []WakePolicy, namespace, service string) *WakePolicy {
+	var best *WakePolicy
+	for i := range policies {
+		p := &policies[i]
+		if p.Namespace != namespace || p.Spec.Service != service || service == "" {
+			continue
+		}
+		if best == nil || p.CreationTimestamp.Before(&best.CreationTimestamp) ||
+			p.CreationTimestamp.Equal(&best.CreationTimestamp) && p.Name < best.Name {
+			best = p
+		}
+	}
+	return best
+}
+
 // ActiveAt is when the reason was last seen to be true. A new request counts from its creation.
 func (r *WakeRequest) ActiveAt() time.Time {
 	if l := r.Status.LastActive; l != nil && l.After(r.CreationTimestamp.Time) {

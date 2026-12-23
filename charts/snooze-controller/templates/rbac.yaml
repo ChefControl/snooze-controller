@@ -4,7 +4,8 @@ metadata:
   name: {{ include "snooze.name" . }}
   labels: {{- include "snooze.labels" . | nindent 4 }}
 ---
-# Nodes: watch, label, annotate, cordon; pods: find the ones to probe and set their readiness gate.
+# Nodes: label, annotate, cordon. Pods: find the ones to ask, and open the readiness gate of version 0.3.
+# Services and what belongs to them: lead a service that a policy names to the activator, and back.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -13,13 +14,13 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [nodes]
-    verbs: [get, list, watch, patch]
+    verbs: [list, patch]
   - apiGroups: [""]
     resources: [nodes/status, pods/status]
     verbs: [patch]
   - apiGroups: [""]
     resources: [pods]
-    verbs: [get, list, watch]
+    verbs: [list]
   - apiGroups: [batch]
     resources: [jobs]
     verbs: [list]
@@ -28,13 +29,22 @@ rules:
     verbs: [create]
   - apiGroups: [snooze.chefcontrol.github.io]
     resources: [wakerequests]
-    verbs: [get, list, watch, create, patch, delete]
+    verbs: [list, watch, create, patch, delete]
   - apiGroups: [snooze.chefcontrol.github.io]
     resources: [wakerequests/status]
     verbs: [patch]
   - apiGroups: [snooze.chefcontrol.github.io]
     resources: [wakepolicies]
-    verbs: [get, list, watch]
+    verbs: [list]
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [get, list, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [endpoints]
+    verbs: [delete]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [list, create, update, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -60,7 +70,7 @@ rules:
   - apiGroups: [batch]
     resources: [jobs]
     verbs: [get, create, delete]
-  # The relays' reports.
+  # The reports of the relays and the activator.
   - apiGroups: [coordination.k8s.io]
     resources: [leases]
     verbs: [get, list]

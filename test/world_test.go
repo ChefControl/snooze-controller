@@ -38,7 +38,7 @@ var installOnce = sync.OnceValue(func() error {
 	if _, err := cs.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: system}}, metav1.CreateOptions{}); err != nil {
 		return err
 	}
-	out, err := exec.Command("helm", append([]string{"template", "snooze", chart, "-n", system}, chartArgs...)...).Output()
+	out, err := exec.Command("helm", "template", "snooze", chart, "-n", system).Output()
 	if err != nil {
 		return err
 	}
@@ -85,7 +85,8 @@ var fast = controller.Timing{Grace: time.Second, Block: 300 * time.Millisecond, 
 func startController(t *testing.T) (stop func()) {
 	t.Helper()
 	cs, dyn := clients(t, as("snooze-controller"))
-	c := controller.New(controllerConfig(t), cs, dyn.Dynamic)
+	c := controller.New(controller.Config{Namespace: system, Tick: 100 * time.Millisecond, Timing: fast,
+		JobImage: "suspend", Image: "snooze", LeaseFreshness: time.Second}, cs, dyn.Dynamic)
 	return background(t, c.Run)
 }
 
@@ -227,6 +228,13 @@ func (m *machine) isAsleep() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.asleep
+}
+
+// counts says how often it was sent a wake signal, and how often it slept.
+func (m *machine) counts() (signals, slept int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.signals, m.slept
 }
 
 func (m *machine) set(off bool) {

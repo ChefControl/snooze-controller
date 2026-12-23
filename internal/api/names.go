@@ -12,6 +12,12 @@ const (
 	AnnoMAC      = "snooze/mac"       // set by hand; wins over the found one
 	AnnoFoundMAC = "snooze/found-mac" // written by the controller after a lookup
 
+	// On the EndpointSlices that lead a managed service to the activator, and on the internal services.
+	LabelManagedBy = "endpointslice.kubernetes.io/managed-by"
+	ManagedBy      = "snooze-controller"
+
+	ActivatorLease = "snooze-activator" // the activator's reports
+
 	StateAwake    = "awake"
 	StateSnoozing = "snoozing"
 	StateWaking   = "waking"
@@ -23,4 +29,13 @@ func MAC(annotations map[string]string) string {
 		return m
 	}
 	return annotations[AnnoFoundMAC]
+}
+
+// InternalService is the name of the second service of a managed one. The activator finds the pods
+// through it. Callers that use it skip snooze.
+func InternalService(service string) string {
+	if n := service + "-snooze"; len(n) <= 63 {
+		return n
+	}
+	return Name(service, 63, service)
 }

@@ -9,37 +9,19 @@ image:
   # image.pullPolicy is the container's imagePullPolicy.
   pullPolicy: IfNotPresent
 
-# nodeSelector places the controller on an always-on node, normally the control plane.
+# nodeSelector places the controller and the activator on an always-on node, normally the control plane.
 nodeSelector: {}
 
-# tolerations let it run on a control-plane node.
+# tolerations let them run on a control-plane node.
 tolerations:
   - key: node-role.kubernetes.io/control-plane
     operator: Exists
     effect: NoSchedule
 
-# config sets any SNOOZE_* environment variable (see docs/configuration.md), for example:
-#   SNOOZE_ALLOW_CIDRS: 10.42.0.0/24
+# config sets any SNOOZE_* environment variable (see docs/configuration.md). All programs read it.
 config: {}
 
-# traefik creates the two Middlewares to put, in this order, on the entrypoint that serves the node.
-traefik:
-  # traefik.enabled creates the Middlewares. Needs Traefik's CRDs.
-  enabled: true
-  wake:
-    # traefik.wake.name is the ForwardAuth Middleware: activity, wake.
-    name: snooze-wake
-    # traefik.wake.node is the node that requests on this entrypoint wake (required).
-    node: ""
-  hold:
-    # traefik.hold.name is the Retry Middleware that holds requests while the node wakes.
-    name: snooze-hold
-    # traefik.hold.attempts, initialInterval and timeout bound that wait; keep it above the wake time.
-    attempts: 60
-    initialInterval: 2s
-    timeout: 150s
-
-# port is the controller's HTTP port (/auth, /metrics, /healthz) on the host network.
+# port is the controller's HTTP port (/metrics and /healthz).
 port: 8090
 
 # resources for the controller container.
@@ -65,3 +47,23 @@ relay:
       memory: 24Mi
     limits:
       memory: 96Mi
+
+# activator carries all traffic to the services that a WakePolicy names.
+activator:
+  # activator.port is its own HTTP port (/metrics, /healthz and /readyz).
+  port: 8091
+  # activator.resources for the activator container.
+  resources:
+    requests:
+      cpu: 20m
+      memory: 48Mi
+    limits:
+      memory: 256Mi
+
+# policyEditor creates the ClusterRole snooze-policy-editor. Bind it to whoever may write wake policies
+# in a namespace.
+policyEditor:
+  create: true
+  # policyEditor.aggregate adds it to Kubernetes' own admin and edit roles, so everyone who can deploy a
+  # workload can also write its policy.
+  aggregate: false

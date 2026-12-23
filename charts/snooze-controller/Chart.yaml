@@ -1,6 +1,6 @@
 apiVersion: v2
 name: snooze-controller
-description: Wake a sleeping Kubernetes node on request and suspend it when idle (Wake-on-LAN + Traefik ForwardAuth), with API keys for the gateway.
+description: Lets machines sleep until something needs them. Suspends idle Kubernetes nodes to RAM and wakes them with Wake-on-LAN for jobs, traffic and manual requests.
 type: application
 # CI overwrites both from the git tag when it publishes the chart.
 version: 0.3.1

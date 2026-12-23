@@ -28,9 +28,9 @@ jobs:
       - run: go test -race ./...
       - name: Chart lint and render
         run: |
-          helm lint charts/snooze-controller --strict --set traefik.wake.node=example
-          helm template t charts/snooze-controller --set traefik.wake.node=example \
-            --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 >/dev/null
+          helm lint charts/snooze-controller --strict
+          helm template t charts/snooze-controller \
+            --set policyEditor.aggregate=true --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 >/dev/null
 
   image:
     # Publishes ghcr.io/<owner>/snooze-controller on pushes to main and on v* tags, never on PRs.

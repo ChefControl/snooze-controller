@@ -1,0 +1,17 @@
+{{- if .Values.policyEditor.create }}
+# For the people who deploy workloads: a RoleBinding to this lets them write the policies in a namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: snooze-policy-editor
+  labels:
+    {{- include "snooze.labels" . | nindent 4 }}
+    {{- if .Values.policyEditor.aggregate }}
+    rbac.authorization.k8s.io/aggregate-to-admin: "true"
+    rbac.authorization.k8s.io/aggregate-to-edit: "true"
+    {{- end }}
+rules:
+  - apiGroups: [snooze.chefcontrol.github.io]
+    resources: [wakepolicies]
+    verbs: [get, list, watch, create, update, patch, delete]
+{{- end }}
