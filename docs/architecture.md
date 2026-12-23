@@ -46,8 +46,14 @@ They never talk to each other directly, only through the Kubernetes API.
 | **MAC lookup job** | A machine, once per boot | Finds the address of its network card |
 | **Suspend job** | A machine that goes to sleep | Runs `systemctl suspend`, once |
 
-All of them are in one image. A restart of any part loses nothing: everything that matters is on the wake
-requests, on the nodes, and in small reports in snooze's own namespace.
+There are two images, by where they run, always released with the same version:
+
+- **`snooze-controller`** has the controller, the activator and the relay, for the always-on nodes.
+- **`snooze-node`** has what the two jobs need, for the machines that sleep: the MAC lookup, and `nsenter` to
+  run the suspend on the machine itself. It is small, has no shell, and nothing else has to be pulled there.
+
+A restart of any part loses nothing: everything that matters is on the wake requests, on the nodes, and in
+small reports in snooze's own namespace.
 
 ## Wake requests
 

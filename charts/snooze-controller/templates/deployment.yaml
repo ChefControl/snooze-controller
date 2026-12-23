@@ -29,8 +29,8 @@ spec:
           image: {{ include "snooze.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           env:
-            - name: SNOOZE_IMAGE # for the MAC lookup job
-              value: {{ include "snooze.image" . }}
+            - name: SNOOZE_NODE_IMAGE # for the jobs on the machines that sleep
+              value: {{ include "snooze.nodeImage" . }}
           envFrom:
             - configMapRef:
                 name: {{ include "snooze.name" . }}

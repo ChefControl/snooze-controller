@@ -16,6 +16,15 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
 {{- end -}}
 {{- end -}}
 
+{{- /* The image for the machines that sleep. Both images are released together, so they share the tag. */ -}}
+{{- define "snooze.nodeImage" -}}
+{{- if .Values.nodeImage.digest -}}
+{{ .Values.nodeImage.repository }}@{{ .Values.nodeImage.digest }}
+{{- else -}}
+{{ .Values.nodeImage.repository }}:{{ .Values.nodeImage.tag | default .Values.image.tag | default .Chart.AppVersion }}
+{{- end -}}
+{{- end -}}
+
 {{- /* Labels of one program: (list . "relay"). */ -}}
 {{- define "snooze.selector" -}}
 app.kubernetes.io/name: snooze-{{ index . 1 }}

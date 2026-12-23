@@ -135,7 +135,8 @@ missing middleware, every route on it answers `404`. The entrypoint and its rout
 
 **4. Clean up your values and upgrade.** Remove `traefik` and `auth`; the chart refuses them. Under
 `config`, remove what the table below replaces. Remove `image.digest` and `image.tag`, or set them to the
-new version: the old image has no activator and no relay. Don't use `--reuse-values`.
+new version: the old image has no activator and no relay. If you pull images through a registry of your own, it
+also needs `snooze-node`, the image for the jobs on the machine: set `nodeImage.repository`. Don't use `--reuse-values`.
 
 ```bash
 helm upgrade snooze-controller oci://ghcr.io/chefcontrol/charts/snooze-controller \
@@ -164,6 +165,7 @@ kubectl -n snooze-system get deployments,daemonsets
 | `SNOOZE_TRAEFIK_METRICS`, `SNOOZE_ENTRYPOINT`, `SNOOZE_ALLOW_CIDRS` | Gone |
 | `auth.*`, `SNOOZE_KEYS_DIR`, `SNOOZE_AUTH_MODE` | Gone. Apps that still send a key keep working |
 | `traefik.*` | Gone |
+| `SNOOZE_JOB_IMAGE` | Gone. The suspend job runs from `nodeImage` |
 
 **5. Write a policy for each service** that should wake the machine. For an LLM, for example:
 

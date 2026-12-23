@@ -31,7 +31,8 @@ jobs:
         run: |
           helm lint charts/snooze-controller --strict
           helm template t charts/snooze-controller \
-            --set policyEditor.aggregate=true --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 >/dev/null
+            --set policyEditor.aggregate=true --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
+            --set nodeImage.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 >/dev/null
 
   kind:
     # Real Kubernetes in containers: a machine falls asleep, a call is held, and a wake signal brings it back.
@@ -45,10 +46,13 @@ jobs:
       - run: test/kind/run.sh
 
   image:
-    # Publishes ghcr.io/<owner>/snooze-controller on pushes to main and on v* tags, never on PRs.
+    # Publishes ghcr.io/<owner>/snooze-controller and snooze-node on pushes to main and on v* tags, never on PRs.
     if: github.event_name == 'push'
     needs: [test, kind]
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        target: [controller, node]
     permissions:
       contents: read
       packages: write
@@ -63,7 +67,7 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v6
         with:
-          images: ghcr.io/${{ github.repository }}
+          images: ghcr.io/${{ github.repository_owner }}/snooze-${{ matrix.target }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -74,17 +78,18 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
+          target: ${{ matrix.target }}
           platforms: linux/arm64,linux/amd64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=${{ matrix.target }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.target }}
       - run: echo "Pushed ${{ fromJSON(steps.meta.outputs.json).tags[0] }} @ ${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
 
   chart:
     # Publishes the Helm chart as oci://ghcr.io/<owner>/charts/snooze-controller on v* tags,
-    # versioned (and its appVersion set) from the tag, after the image for that tag is pushed.
+    # versioned (and its appVersion set) from the tag, after both images for that tag are pushed.
     if: startsWith(github.ref, 'refs/tags/v')
     needs: image
     runs-on: ubuntu-latest

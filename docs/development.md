@@ -46,7 +46,8 @@ name and kubeconfig. There, "suspending" the worker only stops its kubelet, and 
 
 What no test covers is real hardware: the suspend itself, the network card, and drivers after a resume. After a
 change to any of those, [try a real machine](operations.md#try-a-machine). The chart in the repository carries the
-version of an older release, so when you install from a checkout, set `image.tag` to an image with your change.
+version of an older release, so when you install from a checkout, set `image.tag` to a version with your change. It
+counts for both images.
 
 ## CI and releases
 
@@ -55,7 +56,7 @@ version of an older release, so when you install from a checkout, set `image.tag
 | Trigger | Jobs |
 | --- | --- |
 | Pull request, push | `test`: gofmt, vet, race tests, chart lint and render. `kind`: `test/kind/run.sh` |
-| Push to `main` | plus `image`: multi-arch image `ghcr.io/chefcontrol/snooze-controller:main` and `:sha-<commit>` |
+| Push to `main` | plus `image`: the multi-arch images `ghcr.io/chefcontrol/snooze-controller` and `ghcr.io/chefcontrol/snooze-node`, both as `:main` and `:sha-<commit>` |
 | Tag `vX.Y.Z` | plus image tags `X.Y.Z` and `X.Y`, then `chart`: `oci://ghcr.io/chefcontrol/charts/snooze-controller:X.Y.Z` (chart version and appVersion from the tag) |
 
 To release, tag `main` and push the tag:
@@ -64,5 +65,9 @@ To release, tag `main` and push the tag:
 git tag -a vX.Y.Z -m "snooze-controller X.Y.Z" && git push origin vX.Y.Z
 ```
 
-Then pin the new image digest (`docker buildx imagetools inspect ghcr.io/chefcontrol/snooze-controller:X.Y.Z`)
-in your values as `image.digest`, together with the chart version.
+Then pin both new images in your values, together with the chart version. `docker buildx imagetools inspect
+ghcr.io/chefcontrol/snooze-controller:X.Y.Z` prints the one for `image.digest`, and the same with `snooze-node` the
+one for `nodeImage.digest`.
+
+GitHub makes a new package private. After the first push of an image, set it to public once, in the package's
+settings on GitHub. Otherwise machines can't pull it, and so never sleep.

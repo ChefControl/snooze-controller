@@ -1,4 +1,5 @@
-# image is the controller image. Pin it with image.digest in production.
+# image has the programs for always-on nodes: the controller, the activator and the relay. In production,
+# pin both images by digest.
 image:
   # image.repository is the registry and name of the image.
   repository: ghcr.io/chefcontrol/snooze-controller
@@ -8,6 +9,15 @@ image:
   digest: ""
   # image.pullPolicy is the container's imagePullPolicy.
   pullPolicy: IfNotPresent
+
+# nodeImage is the small image for the jobs on the machines that sleep: suspend and MAC lookup.
+nodeImage:
+  # nodeImage.repository is the registry and name of the image.
+  repository: ghcr.io/chefcontrol/snooze-node
+  # nodeImage.tag defaults to image.tag, and then to the chart's appVersion. Both images need the same version.
+  tag: ""
+  # nodeImage.digest (sha256:...) pins the image and wins over nodeImage.tag.
+  digest: ""
 
 # nodeSelector places the controller and the activator on an always-on node, normally the control plane.
 nodeSelector: {}

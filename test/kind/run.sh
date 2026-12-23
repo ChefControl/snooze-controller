@@ -12,7 +12,6 @@ created=
 machine=$cluster-worker
 always_on=$cluster-control-plane
 app_image=registry.k8s.io/e2e-test-images/agnhost:2.47
-job_image=docker.io/library/alpine:3.22
 work=$(mktemp -d)
 export KUBECONFIG=$work/kubeconfig
 
@@ -57,11 +56,10 @@ Y
 if kind get clusters 2>/dev/null | grep -qx "$cluster"; then echo "there is already a cluster called $cluster"; exit 1; fi
 created=yes
 kind create cluster --name "$cluster" --config "$work/kind.yaml" --wait 120s
-docker build -q --provenance=false -t snooze-controller:e2e .
-kind load docker-image --name "$cluster" snooze-controller:e2e
+for name in controller node; do docker build -q --provenance=false --target "$name" -t "snooze-$name:e2e" .; done
+kind load docker-image --name "$cluster" snooze-controller:e2e snooze-node:e2e
 # The nodes pull the public images themselves: "kind load" fails on images for several platforms.
 for node in "$always_on" "$machine"; do docker exec "$node" crictl pull "$app_image"; done
-docker exec "$machine" crictl pull "$job_image"
 
 say "a harmless suspend on the worker"
 CGO_ENABLED=0 GOOS=linux GOARCH=$(docker version -f '{{.Server.Arch}}') go build -o "$work/listen" ./test/kind/listen
@@ -137,7 +135,7 @@ until_true 30 "the app answers" reaches_app 5
 
 say "snooze"
 helm install snooze charts/snooze-controller -n snooze-system --create-namespace \
-  --set image.repository=snooze-controller --set image.tag=e2e \
+  --set image.repository=snooze-controller --set nodeImage.repository=snooze-node --set image.tag=e2e \
   --set-string nodeSelector."kubernetes\.io/hostname"="$always_on" \
   --set config.SNOOZE_GRACE=5s --set config.SNOOZE_SETTLE=10s
 kubectl -n snooze-system rollout status deploy/snooze-controller --timeout=90s
