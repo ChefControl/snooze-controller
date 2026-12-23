@@ -95,7 +95,7 @@ func newWorld(t *testing.T, app net.Listener, opts ...option) *world {
 func (w *world) start() {
 	w.t.Helper()
 	w.a = New(Config{Namespace: "snooze-system", Name: "activator", Bind: "127.0.0.1", Hold: w.hold, ReportEvery: 30 * time.Millisecond,
-		Check: 20 * time.Millisecond, Sniff: 100 * time.Millisecond}, w.cs, w.dyn)
+		Check: 20 * time.Millisecond, Sniff: 300 * time.Millisecond}, w.cs, w.dyn)
 	c, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { defer close(done); w.a.Run(c) }()

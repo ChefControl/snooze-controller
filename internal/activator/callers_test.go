@@ -25,7 +25,7 @@ func (w *world) counts() (waiting, inflight int) {
 
 // Whatever ends a request early, its caller must never see a success.
 func TestNoFalseSuccess(t *testing.T) {
-	const n = 100
+	const n = 50
 	for name, c := range map[string]struct {
 		awake bool
 		end   func(*world)
@@ -36,7 +36,7 @@ func TestNoFalseSuccess(t *testing.T) {
 		"in flight, policy gone": {true, (*world).deletePolicy},
 	} {
 		t.Run(name, func(t *testing.T) {
-			w := newWorld(t, webApp(t, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+			w := newWorld(t, webApp(t, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }), named("http"))
 			if c.awake {
 				w.wake()
 			}

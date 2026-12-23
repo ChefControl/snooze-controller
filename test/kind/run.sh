@@ -54,10 +54,11 @@ apiVersion: kind.x-k8s.io/v1alpha4
 nodes: [{role: control-plane}, {role: worker}]
 Y
 kind create cluster --name "$cluster" --config "$work/kind.yaml" --wait 120s
-docker build -q -t snooze-controller:e2e .
-docker pull -q "$app_image"
-docker pull -q "$job_image"
-kind load docker-image --name "$cluster" snooze-controller:e2e "$app_image" "$job_image"
+docker build -q --provenance=false -t snooze-controller:e2e .
+kind load docker-image --name "$cluster" snooze-controller:e2e
+# The nodes pull the public images themselves: "kind load" fails on images for several platforms.
+for node in "$always_on" "$machine"; do docker exec "$node" crictl pull "$app_image"; done
+docker exec "$machine" crictl pull "$job_image"
 
 say "a harmless suspend on the worker"
 docker exec -i "$machine" sh -c 'cat > /usr/local/bin/fake-suspend && chmod +x /usr/local/bin/fake-suspend' <<'S'
