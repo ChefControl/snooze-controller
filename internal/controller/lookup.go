@@ -20,7 +20,7 @@ func lookupJobName(node string) string { return "snooze-lookup-" + node }
 
 // lookupMAC finds a machine's MAC address with a Job on the machine itself, once per boot. Waking from
 // sleep keeps the boot ID, so nothing runs then. It reports whether the lookup is still going on.
-func (c *Controller) lookupMAC(ctx context.Context, n *corev1.Node, pods []corev1.Pod) (bool, error) {
+func (c *Controller) lookupMAC(ctx context.Context, n *corev1.Node) (bool, error) {
 	boot := n.Status.NodeInfo.BootID
 	if boot == "" || n.Annotations[annoBoot] == boot {
 		return false, nil
@@ -42,6 +42,11 @@ func (c *Controller) lookupMAC(ctx context.Context, n *corev1.Node, pods []corev
 	done, failed := finished(job)
 	if !done {
 		return true, nil
+	}
+	// The Job may have finished only after the pods were listed.
+	pods, err := c.kube.PodsOnNode(ctx, n.Name)
+	if err != nil {
+		return true, err
 	}
 	annos := map[string]any{annoBoot: boot}
 	card, lookupErr := lookupResult(job, pods)

@@ -155,14 +155,15 @@ In this order, because only a running controller gives the services back and wak
 | Symptom | Likely cause | What to do |
 | --- | --- | --- |
 | Never goes to sleep | Something needs it | `kubectl get wakerequests` says what |
-| No wake request, but still awake; event `CannotWake` | It couldn't be woken again: no zone, no MAC address, no live relay, or snooze itself runs on it | The event says which |
+| No wake request, but still awake; event `CannotWake` | It couldn't be woken again: no zone, no MAC address or no live relay | The event says which |
+| Event `RunsSnooze` | The controller or the activator runs on this machine, so it never sleeps | Set `nodeSelector` in the chart's values to an always-on node |
 | Event `ActivatorSilent` | The activator isn't running or can't reach the API server | Look at its pod and its logs |
 | Event `BusyProbeFailed` | The app doesn't answer `200` or `204` | Fix the app, or the path and port in the policy |
 | Event `StillAwake` | A manual request, job or busy pod has kept it awake for a day | Delete the request if it was forgotten. Give the job a time limit |
 | Event `SnoozeWakeFailed` | Wrong MAC address, Wake-on-LAN is off, or the machine has no power | `ethtool <card>` should show `Wake-on: g`. Waking from a full power-off must be turned on in the firmware |
 | Event `OnlyWiFi` | It has no cable, and waking over Wi-Fi is often unreliable | Connect a cable |
 | Event `MACLookupFailed` | No network card leads to a router, or the job couldn't run | Set `snooze/mac` yourself, or remove the annotation `snooze/boot-id` to try again |
-| Event `PolicyProblem` | The service doesn't exist, is headless or isn't TCP, or another policy has it | The event says which |
+| Event `PolicyProblem` | The service doesn't exist, is headless, has a port that isn't TCP or endpoints made by hand, or another policy has it | The event says which |
 | Requests get `503` after 3 minutes | The machine or its pod didn't come back in time | The activator's log says what it waited for |
 | Requests get `503 asleep` | The path is in `ignorePaths`: expected | Send a real request to wake it |
 | The service's selector comes and goes | Another tool keeps applying it | Leave `spec.selector` out of the manifest: [how the routing works](architecture.md#traffic-the-activator) |

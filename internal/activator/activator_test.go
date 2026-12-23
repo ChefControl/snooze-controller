@@ -768,7 +768,7 @@ func TestProbes(t *testing.T) {
 			if strings.HasPrefix(name, "nobody") {
 				b.pod.Spec.Containers[1].Ports[0].ContainerPort = closed.IntVal
 			}
-			if err := probePod(ctx, b, c.awake); (err == nil) != c.ok {
+			if err := probePod(ctx, b, "api", c.awake); (err == nil) != c.ok {
 				t.Errorf("err=%v, want ok=%v", err, c.ok)
 			}
 		})

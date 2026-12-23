@@ -138,7 +138,8 @@ second, it is treated as a protocol where the server speaks first.
 > If a tool such as Argo CD or Flux applies the service over and over, leave `spec.selector` out of its
 > manifest, or tell the tool to ignore that field. Otherwise the two keep undoing each other's change.
 
-**Limits.** Only TCP goes through the activator. The service needs a cluster IP, so it can't be headless.
+**Limits.** Only TCP goes through the activator, so give a UDP port a service of its own. The service needs a
+cluster IP, so it can't be headless, and one whose endpoints you made by hand is left alone.
 Each service lives on one machine at a time. Web apps see the real caller in `X-Forwarded-For`; other apps
 see the activator's address. If the activator is down, its services can't be reached.
 

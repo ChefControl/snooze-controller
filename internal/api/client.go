@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"log"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -20,16 +22,53 @@ func From[T any](obj any) (*T, error) {
 	return out, runtime.DefaultUnstructuredConverter.FromUnstructured(obj.(*unstructured.Unstructured).Object, out)
 }
 
-func fromList[T any](l *unstructured.UnstructuredList) ([]T, error) {
+// Request converts a wake request. The API server accepts a few times that Go can't read. Then the
+// request counts without them, so its machine stays awake.
+func Request(obj any) (*WakeRequest, error) {
+	r, err := From[WakeRequest](obj)
+	if err != nil {
+		u := obj.(*unstructured.Unstructured).DeepCopy()
+		unstructured.RemoveNestedField(u.Object, "spec", "until")
+		unstructured.RemoveNestedField(u.Object, "status", "lastActive")
+		log.Printf("wake request %s: ignoring its times: %v", u.GetName(), err)
+		return From[WakeRequest](u)
+	}
+	return r, nil
+}
+
+// Policy converts a wake policy. A duration that can't be read counts as the default.
+func Policy(obj any) (*WakePolicy, error) {
+	p, err := From[WakePolicy](obj)
+	if err != nil {
+		u := obj.(*unstructured.Unstructured).DeepCopy()
+		unstructured.RemoveNestedField(u.Object, "spec", "quietTime")
+		unstructured.RemoveNestedField(u.Object, "spec", "busyProbe", "interval")
+		log.Printf("wake policy %s/%s: using the default times: %v", u.GetNamespace(), u.GetName(), err)
+		if p, err = From[WakePolicy](u); err != nil {
+			return nil, err
+		}
+		p.Spec.QuietTime.Duration = 20 * time.Minute
+		if p.Spec.BusyProbe != nil {
+			p.Spec.BusyProbe.Interval.Duration = 30 * time.Second
+		}
+	}
+	// The last use is written in whole seconds, so nothing shorter can be told apart.
+	p.Spec.QuietTime.Duration = max(p.Spec.QuietTime.Duration, time.Second)
+	return p, nil
+}
+
+// all converts a list. One object that can't be read must not stop the others.
+func all[T any](l *unstructured.UnstructuredList, convert func(any) (*T, error)) []T {
 	out := make([]T, 0, len(l.Items))
 	for i := range l.Items {
-		t, err := From[T](&l.Items[i])
+		t, err := convert(&l.Items[i])
 		if err != nil {
-			return nil, err
+			log.Printf("%s %s: %v", l.Items[i].GetKind(), l.Items[i].GetName(), err)
+			continue
 		}
 		out = append(out, *t)
 	}
-	return out, nil
+	return out
 }
 
 func (c Client) ListRequests(ctx context.Context) ([]WakeRequest, error) {
@@ -37,7 +76,7 @@ func (c Client) ListRequests(ctx context.Context) ([]WakeRequest, error) {
 	if err != nil {
 		return nil, err
 	}
-	return fromList[WakeRequest](l)
+	return all(l, Request), nil
 }
 
 func (c Client) ListPolicies(ctx context.Context) ([]WakePolicy, error) {
@@ -45,7 +84,7 @@ func (c Client) ListPolicies(ctx context.Context) ([]WakePolicy, error) {
 	if err != nil {
 		return nil, err
 	}
-	return fromList[WakePolicy](l)
+	return all(l, Policy), nil
 }
 
 func (c Client) CreateRequest(ctx context.Context, r *WakeRequest) (*WakeRequest, error) {

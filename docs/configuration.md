@@ -9,7 +9,7 @@ snooze.chefcontrol.github.io/v1alpha1`, `kind: WakePolicy`, short name `wpol`.
 | --- | --- | --- |
 | `spec.selector` | required | Which pods it covers, by label |
 | `spec.service` | none | The service whose traffic goes through the activator |
-| `spec.quietTime` | `20m` | How long the service must be unused before its wake request ends |
+| `spec.quietTime` | `20m` | How long the service must be unused before its wake request ends, at least `1s` |
 | `spec.ignorePaths` | none | Web paths that never wake the machine or count as use, such as `/v1/models`. Each covers the paths below it |
 | `spec.busyProbe.path`, `.port` | none | Where to ask a pod whether it is busy: `200` is busy, `204` is idle |
 | `spec.busyProbe.interval` | `30s` | Time between two questions |
@@ -42,7 +42,7 @@ spec:
 
 | Key | Set by | Meaning |
 | --- | --- | --- |
-| `snooze/enabled=true` (label) | You | Snooze may suspend this machine. With `false` it is never suspended, but still woken |
+| `snooze/enabled=true` (label) | You | Snooze may suspend this machine. With `false` it is never suspended, but still woken. Without the label, snooze leaves it alone, once a sleep that has begun is undone |
 | `snooze/relay=true` (label) | You | Run a wake relay on this node. It must always be on |
 | `topology.kubernetes.io/zone` (label) | You | The local network the node is on |
 | `snooze/mac` | You, optional | MAC address for wake signals. Wins over the one that was looked up |

@@ -55,13 +55,16 @@ type listener struct {
 	ln     net.Listener
 	web    chan net.Conn
 	ctx    context.Context
-	cancel context.CancelFunc
+	cancel context.CancelCauseFunc
 	server *http.Server
+	closed chan struct{} // every web request has had its answer
 }
 
+var errStops = errors.New("the activator no longer serves this")
+
 func serve(ln net.Listener, svc *service, port string, kind portKind) *listener {
-	l := &listener{svc: svc, port: port, kind: kind, ln: ln, web: make(chan net.Conn)}
-	l.ctx, l.cancel = context.WithCancel(context.Background())
+	l := &listener{svc: svc, port: port, kind: kind, ln: ln, web: make(chan net.Conn), closed: make(chan struct{})}
+	l.ctx, l.cancel = context.WithCancelCause(context.Background())
 	var protocols http.Protocols
 	protocols.SetHTTP1(true)
 	protocols.SetUnencryptedHTTP2(true)
@@ -85,9 +88,15 @@ func serve(ln net.Listener, svc *service, port string, kind portKind) *listener 
 }
 
 func (l *listener) close() {
-	l.cancel()
+	l.cancel(errStops)
 	l.ln.Close()
-	l.server.Close()
+	go func() {
+		defer close(l.closed)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		l.server.Shutdown(ctx)
+		l.server.Close()
+	}()
 }
 
 // webListener hands the connections that carry web requests to the HTTP server.
@@ -190,6 +199,9 @@ func couldBeWeb(line []byte) bool {
 	})
 }
 
+// smallBody is the largest request body that is kept in memory while its caller is held.
+const smallBody = 256 << 10
+
 func (l *listener) hold(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeoutCause(ctx, l.svc.a.cfg.Hold, errors.New("the machine didn't wake up in time"))
 }
@@ -202,25 +214,43 @@ func (l *listener) serveWeb(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "asleep", http.StatusServiceUnavailable)
 			return
 		}
-		forward(w, r, to.addr(l.port))
+		ctx, cancel := context.WithCancelCause(r.Context())
+		defer cancel(nil)
+		f := s.a.track(&flow{to: to, cancel: cancel, ignored: true})
+		defer s.a.untrack(f)
+		forward(w, r.WithContext(ctx), to.addr(l.port))
 		return
 	}
 	end := s.begin()
 	defer end()
+	if r.ContentLength > 0 && r.ContentLength <= smallBody && !s.isOpen(l.port) {
+		// The HTTP server notices that a caller left only once the body has been read. Without this, a
+		// request that was given up during a wake would still be delivered, and so perhaps twice.
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "the request ended early", http.StatusBadRequest)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(b))
+	}
 	hctx, done := l.hold(r.Context())
 	to, err := s.acquire(hctx, l.port)
 	done()
 	if err != nil {
 		if r.Context().Err() == nil {
 			log.Printf("service %s: closed a held request: %v", s.key(), err)
-			w.Header().Set("Connection", "close")
-			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		}
+		// Always an answer: without one, the HTTP server would say 200, and a caller that only closed
+		// its sending side would believe it.
+		w.Header().Set("Connection", "close")
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
 	ctx, cancel := context.WithCancelCause(r.Context())
 	defer cancel(nil)
-	f := s.a.track(to, true, cancel)
+	f := &flow{to: to, cancel: cancel}
+	f.waiting.Store(true)
+	s.a.track(f)
 	defer s.a.untrack(f)
 	// Once it switches to another protocol, such as WebSocket, it counts by its data and no longer as
 	// a request that waits for its answer.
@@ -289,6 +319,14 @@ func (c *counted) Write(b []byte) (int, error) {
 	return c.Conn.Write(b)
 }
 
+// CloseWrite: the pod is done sending, and the caller may go on.
+func (c *counted) CloseWrite() error {
+	if cw, ok := under(c.Conn).(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return errors.ErrUnsupported
+}
+
 // still: the pod is there, even if a new connection would now get another one.
 func (s *service) still(b backend) bool {
 	p, err := s.a.pods.Pods(s.namespace).Get(b.pod.Name)
@@ -315,7 +353,7 @@ func (l *listener) serveRaw(conn net.Conn) {
 		return
 	}
 	defer up.Close()
-	f := s.a.track(to, false, cancel)
+	f := s.a.track(&flow{to: to, cancel: cancel})
 	defer s.a.untrack(f)
 	stop := context.AfterFunc(ctx, func() { conn.Close(); up.Close() })
 	defer stop()
@@ -396,10 +434,12 @@ var proxy = &httputil.ReverseProxy{
 	BufferPool:    bufferPool{},
 	ErrorLog:      log.New(io.Discard, "", 0),
 	ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-		if errors.Is(context.Cause(r.Context()), context.Canceled) {
-			return // the caller left
+		if cause := context.Cause(r.Context()); cause != nil {
+			err = cause
 		}
-		log.Printf("%s %s: %v", r.Method, r.URL.Path, err)
+		if !errors.Is(err, context.Canceled) { // the caller left
+			log.Printf("%s %s: %v", r.Method, r.URL.Path, err)
+		}
 		w.WriteHeader(http.StatusBadGateway)
 	},
 }

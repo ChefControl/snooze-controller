@@ -117,7 +117,10 @@ func TestServicesThatCannotBeManaged(t *testing.T) {
 	}{
 		"headless": {func(s *corev1.Service) { s.Spec.ClusterIP = corev1.ClusterIPNone }, "has no cluster IP"},
 		"udp":      {func(s *corev1.Service) { s.Spec.Ports[0].Protocol = corev1.ProtocolUDP }, "only TCP"},
-		"missing":  {nil, "there is no service"},
+		"mixed": {func(s *corev1.Service) {
+			s.Spec.Ports = append(s.Spec.Ports, corev1.ServicePort{Name: "dns", Port: 53, Protocol: corev1.ProtocolUDP})
+		}, "only TCP"},
+		"missing": {nil, "there is no service"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t)
@@ -127,6 +130,9 @@ func TestServicesThatCannotBeManaged(t *testing.T) {
 			}
 			w.encoderService()
 			w.run(10 * w.c.cfg.Tick)
+			if c.mod != nil && (len(w.getService("encoder").Spec.Selector) == 0 || w.slice("encoder-activator") != nil) {
+				t.Error("it was changed all the same")
+			}
 			if n := w.events("PolicyProblem"); n != 0 {
 				t.Errorf("%d events in the wrong namespace", n)
 			}
@@ -196,7 +202,7 @@ func TestTheMachineThatRunsSnoozeNeverSleeps(t *testing.T) {
 	check(t, err)
 	w.run(10 * time.Minute)
 	w.want(Awake, "the activator runs on it")
-	if w.events("CannotWake") == 0 {
+	if w.events("RunsSnooze") == 0 {
 		t.Error("no warning")
 	}
 }

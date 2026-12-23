@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net"
 	"slices"
 	"sort"
@@ -35,10 +36,20 @@ type service struct {
 	inflight int // web requests that wait for their answer
 	waiting  int // callers held right now
 	holds    int
-	opening  *opening
+	opening  map[string]*opening // by port
 	req      *request
-	dropped  time.Time            // when the last wake request went away
-	verified map[types.UID]string // pods that passed their own readiness probe, and in which awake period
+	dropped  time.Time           // when the last wake request went away
+	verified map[endpoint]string // what passed its readiness probe, and in which awake period
+}
+
+func newService(a *Activator, namespace, name string) *service {
+	return &service{a: a, namespace: namespace, name: name, opening: map[string]*opening{}, verified: map[endpoint]string{}}
+}
+
+// endpoint is one port of one pod.
+type endpoint struct {
+	pod  types.UID
+	port string
 }
 
 // request is the wake request of the service, as far as the activator knows for certain.
@@ -207,11 +218,17 @@ func (s *service) locate() (string, error) {
 	}
 	best, rank := "", 0
 	for _, p := range pods {
-		node, r := p.Spec.NodeName, 2
-		if node == "" {
-			node, r = s.nodeByHostname(p.Spec.NodeSelector[corev1.LabelHostname]), 1
-		} else if p.DeletionTimestamp == nil && podReady(p) {
-			r = 3
+		if api.Over(p) {
+			continue // it can stay listed for days, on a machine the service left long ago
+		}
+		node, r := p.Spec.NodeName, 3
+		switch {
+		case node == "":
+			node, r = s.nodeByHostname(p.Spec.NodeSelector[corev1.LabelHostname]), 2
+		case p.DeletionTimestamp != nil:
+			r = 1
+		case podReady(p):
+			r = 4
 		}
 		if node != "" && (r > rank || r == rank && node < best) {
 			best, rank = node, r
@@ -239,10 +256,12 @@ func podReady(p *corev1.Pod) bool {
 	return i >= 0 && p.Status.Conditions[i].Status == corev1.ConditionTrue
 }
 
-// opening is one attempt to let traffic through, shared by everyone who waits for it.
+// opening is one attempt to let traffic through to one port, shared by everyone who waits for it.
 type opening struct {
-	done chan struct{}
-	to   []backend
+	port    string
+	waiting int
+	done    chan struct{}
+	to      backend
 }
 
 // acquire returns a pod that takes traffic for the port now. While there is none, it holds the caller
@@ -250,67 +269,57 @@ type opening struct {
 func (s *service) acquire(ctx context.Context, port string) (backend, error) {
 	s.mu.Lock()
 	s.lastUse = time.Now()
-	if to, ok := pick(s.open(), port); ok {
+	if to, ok := s.open(port); ok {
 		s.mu.Unlock()
 		return to, nil
 	}
+	o := s.opening[port]
+	if o == nil {
+		o = &opening{port: port, done: make(chan struct{})}
+		s.opening[port] = o
+		go s.keepOpening(o)
+	}
+	o.waiting++
 	s.waiting++
 	s.holds++
+	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
+		o.waiting--
 		s.waiting--
 		s.mu.Unlock()
 	}()
-	for {
-		o := s.opening
-		if o == nil {
-			o = &opening{done: make(chan struct{})}
-			s.opening = o
-			go s.keepOpening(o)
-		}
-		s.mu.Unlock()
-		select {
-		case <-o.done:
-			if to, ok := pick(o.to, port); ok {
-				return to, nil
-			}
-		case <-ctx.Done():
-			return backend{}, context.Cause(ctx)
-		}
-		select { // open, but not for this port: a pod can have only some of the service's ports
-		case <-time.After(s.a.cfg.Check):
-		case <-ctx.Done():
-			return backend{}, context.Cause(ctx)
-		}
-		s.mu.Lock()
+	select {
+	case <-o.done:
+		return o.to, nil
+	case <-ctx.Done():
+		return backend{}, context.Cause(ctx)
 	}
 }
 
-func pick(to []backend, port string) (backend, bool) {
-	for _, b := range to {
-		if b.ports[port] != 0 {
+// isOpen: a caller for this port wouldn't have to wait.
+func (s *service) isOpen(port string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.open(port)
+	return ok
+}
+
+// open finds a pod that traffic can go to without any waiting. The caller holds s.mu.
+func (s *service) open(port string) (backend, bool) {
+	if !s.covered() {
+		return backend{}, false
+	}
+	n, err := s.a.nodes.Get(s.req.node)
+	if err != nil || !awake(n) {
+		return backend{}, false
+	}
+	for _, b := range s.backends(n, port) {
+		if at, ok := s.verified[endpoint{b.pod.UID, port}]; ok && at == period(n) {
 			return b, true
 		}
 	}
 	return backend{}, false
-}
-
-// open lists the pods that traffic can go to without any waiting. The caller holds s.mu.
-func (s *service) open() []backend {
-	if !s.covered() {
-		return nil
-	}
-	n, err := s.a.nodes.Get(s.req.node)
-	if err != nil || !awake(n) {
-		return nil
-	}
-	var out []backend
-	for _, b := range s.backends(n) {
-		if at, ok := s.verified[b.pod.UID]; ok && at == period(n) {
-			out = append(out, b)
-		}
-	}
-	return out
 }
 
 // awake: the controller says so, and isn't about to put the machine to sleep.
@@ -323,8 +332,9 @@ func period(n *corev1.Node) string {
 	return n.Annotations[api.AnnoSince] + "/" + n.Status.NodeInfo.BootID
 }
 
-// backends lists the pods on a machine that Kubernetes lists as ready behind the internal service.
-func (s *service) backends(n *corev1.Node) []backend {
+// backends lists the pods on a machine that Kubernetes lists as ready behind the internal service, and
+// that have the port.
+func (s *service) backends(n *corev1.Node, port string) []backend {
 	list, _ := s.a.slices.EndpointSlices(s.namespace).List(labels.SelectorFromSet(labels.Set{
 		discoveryv1.LabelServiceName: api.InternalService(s.name)}))
 	byPod := map[types.UID]backend{}
@@ -342,16 +352,18 @@ func (s *service) backends(n *corev1.Node) []backend {
 				b = backend{pod: p, node: n.Name, boot: n.Status.NodeInfo.BootID, ports: map[string]int32{}}
 				byPod[p.UID] = b
 			}
-			for _, port := range slice.Ports {
-				if port.Name != nil && port.Port != nil {
-					b.ports[*port.Name] = *port.Port
+			for _, p := range slice.Ports {
+				if p.Name != nil && p.Port != nil && (p.Protocol == nil || *p.Protocol == corev1.ProtocolTCP) {
+					b.ports[*p.Name] = *p.Port
 				}
 			}
 		}
 	}
 	out := make([]backend, 0, len(byPod))
 	for _, b := range byPod {
-		out = append(out, b)
+		if b.ports[port] != 0 {
+			out = append(out, b)
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].pod.Name < out[j].pod.Name })
 	return out
@@ -363,11 +375,11 @@ func (s *service) keepOpening(o *opening) {
 	defer cancel()
 	said := ""
 	for {
-		to, err := s.tryOpen(ctx)
+		to, err := s.tryOpen(ctx, o.port)
 		if err == nil {
 			o.to = to
 			s.mu.Lock()
-			s.opening = nil
+			delete(s.opening, o.port)
 			s.mu.Unlock()
 			close(o.done)
 			if said != "" {
@@ -381,8 +393,8 @@ func (s *service) keepOpening(o *opening) {
 		}
 		time.Sleep(s.a.cfg.Check)
 		s.mu.Lock()
-		if s.waiting == 0 {
-			s.opening = nil
+		if o.waiting == 0 {
+			delete(s.opening, o.port)
 			s.mu.Unlock()
 			return
 		}
@@ -395,11 +407,11 @@ func (s *service) keepOpening(o *opening) {
 // The wake request comes first, and only then does it ask whether the machine is awake and not about
 // to sleep. The controller does it the other way round: it blocks the machine, and only then reads the
 // requests. So either the controller sees the request, or the activator sees the block.
-func (s *service) tryOpen(ctx context.Context) ([]backend, error) {
+func (s *service) tryOpen(ctx context.Context, port string) (backend, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if err := s.request(ctx); err != nil {
-		return nil, err
+		return backend{}, err
 	}
 	s.mu.Lock()
 	node := ""
@@ -408,43 +420,38 @@ func (s *service) tryOpen(ctx context.Context) ([]backend, error) {
 	}
 	s.mu.Unlock()
 	if n, err := s.a.nodes.Get(node); err != nil || !awake(n) {
-		return nil, fmt.Errorf("%s isn't awake yet", node)
+		return backend{}, fmt.Errorf("%s isn't awake yet", node)
 	}
 	n, err := s.a.kube.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{}) // the cache may lag
 	if err != nil {
-		return nil, err
+		return backend{}, err
 	}
 	if !awake(n) {
-		return nil, fmt.Errorf("%s isn't awake yet", node)
+		return backend{}, fmt.Errorf("%s isn't awake yet", node)
 	}
-	all := s.backends(n)
+	all := s.backends(n, port)
 	if len(all) == 0 {
-		return nil, errors.New("no pod is listed as ready")
+		return backend{}, errors.New("no pod is listed as ready")
 	}
-	var out []backend
 	var errs []string
 	for _, b := range all {
+		at := endpoint{b.pod.UID, port}
 		s.mu.Lock()
-		at, ok := s.verified[b.pod.UID]
+		passed := s.verified[at] == period(n)
 		s.mu.Unlock()
-		if !ok || at != period(n) {
-			if err := probePod(ctx, b, awakeSince(n)); err != nil {
+		if !passed {
+			if err := probePod(ctx, b, port, awakeSince(n)); err != nil {
 				errs = append(errs, fmt.Sprintf("pod %s isn't ready: %v", b.pod.Name, err))
 				continue
 			}
 		}
-		out = append(out, b)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		maps.DeleteFunc(s.verified, func(_ endpoint, p string) bool { return p != period(n) })
+		s.verified[at] = period(n)
+		return b, nil
 	}
-	if len(out) == 0 {
-		return nil, errors.New(strings.Join(errs, "; "))
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	clear(s.verified)
-	for _, b := range out {
-		s.verified[b.pod.UID] = period(n)
-	}
-	return out, nil
+	return backend{}, errors.New(strings.Join(errs, "; "))
 }
 
 func awakeSince(n *corev1.Node) time.Time {
@@ -472,5 +479,8 @@ func (s *service) awakeBackend(port string) (backend, bool) {
 	if err != nil || !awake(n) {
 		return backend{}, false
 	}
-	return pick(s.backends(n), port)
+	for _, b := range s.backends(n, port) {
+		return b, true
+	}
+	return backend{}, false
 }

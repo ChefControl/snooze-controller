@@ -1,5 +1,7 @@
 package api
 
+import corev1 "k8s.io/api/core/v1"
+
 // Labels and annotations that more than one of snooze's programs reads.
 const (
 	LabelEnabled = "snooze/enabled" // on a machine: "true" lets snooze suspend it
@@ -38,4 +40,10 @@ func InternalService(service string) string {
 		return n
 	}
 	return Name(service, 63, service)
+}
+
+// Over: all containers of the pod have ended for good. Such a pod can stay listed for a long time, for
+// example after an eviction.
+func Over(p *corev1.Pod) bool {
+	return p.Status.Phase == corev1.PodFailed || p.Status.Phase == corev1.PodSucceeded
 }

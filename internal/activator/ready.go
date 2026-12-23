@@ -20,7 +20,7 @@ import (
 
 // probePod runs the readiness probes that are already in the pod's settings, once and now. Right after
 // a wake, Kubernetes can still show a pod as ready from before it slept.
-func probePod(ctx context.Context, b backend, awakeSince time.Time) error {
+func probePod(ctx context.Context, b backend, port string, awakeSince time.Time) error {
 	n := 0
 	for _, c := range containers(b.pod) {
 		if c.ReadinessProbe == nil {
@@ -35,12 +35,7 @@ func probePod(ctx context.Context, b backend, awakeSince time.Time) error {
 		return nil
 	}
 	// Without a readiness probe, the least that has to work is a connection.
-	for port := range b.ports {
-		if err := dialCheck(ctx, b.addr(port), 2*time.Second); err != nil {
-			return err
-		}
-	}
-	return nil
+	return dialCheck(ctx, b.addr(port), 2*time.Second)
 }
 
 // containers lists the pod's containers, including the init containers that keep running beside them.

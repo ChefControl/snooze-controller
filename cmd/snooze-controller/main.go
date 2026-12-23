@@ -24,6 +24,7 @@ func main() {
 			log.Printf("%s no longer does anything: %s", name, why)
 		}
 	}
+	rc.QPS, rc.Burst = 50, 100
 	cs, err := kubernetes.NewForConfig(rc)
 	if err != nil {
 		log.Fatal(err)

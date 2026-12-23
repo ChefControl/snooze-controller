@@ -44,6 +44,9 @@ func TestWakePolicyValidation(t *testing.T) {
 		"no-selector":    {"  service: encoder", "spec.selector"},
 		"empty-selector": {"  selector: {}", "spec.selector"},
 		"bad-time":       {"  selector: {app: a}\n  quietTime: 20 minutes", "spec.quietTime"},
+		"time-too-long":  {"  selector: {app: a}\n  quietTime: 9999999999h", "spec.quietTime"},
+		"time-too-short": {"  selector: {app: a}\n  quietTime: 0s", "spec.quietTime"},
+		"busy-too-often": {"  selector: {app: a}\n  busyProbe: {path: /, port: 80, interval: 10ms}", "spec.busyProbe.interval"},
 		"bad-path":       {"  selector: {app: a}\n  ignorePaths: [health]", "spec.ignorePaths"},
 		"bad-port":       {"  selector: {app: a}\n  busyProbe: {path: /, port: 0}", "spec.busyProbe.port"},
 	} {

@@ -146,10 +146,11 @@ func (c *Controller) trafficEnded(ctx context.Context, r *api.WakeRequest, f fac
 	}
 	elsewhere := ""
 	for _, pod := range pods.Items {
-		if pod.Spec.NodeName == r.Spec.Node {
+		switch {
+		case pod.Spec.NodeName == "" || api.Over(&pod) || pod.DeletionTimestamp != nil:
+		case pod.Spec.NodeName == r.Spec.Node:
 			return "", nil
-		}
-		if pod.Spec.NodeName != "" && pod.Spec.NodeName != r.Spec.Node {
+		default:
 			elsewhere = "the service runs on " + pod.Spec.NodeName + " now"
 		}
 	}

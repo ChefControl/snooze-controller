@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"reflect"
 	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
@@ -40,7 +41,9 @@ func (c *Controller) syncServices(ctx context.Context, policies []api.WakePolicy
 		s := &slicesList.Items[i]
 		ours[s.Namespace+"/"+s.Labels[discoveryv1.LabelServiceName]] = s
 		for _, p := range s.Ports {
-			used[*p.Port] = true
+			if p.Port != nil {
+				used[*p.Port] = true
+			}
 		}
 	}
 	activator, err := c.activatorEndpoints(ctx)
@@ -61,8 +64,8 @@ func (c *Controller) syncServices(ctx context.Context, policies []api.WakePolicy
 			c.warnPolicy(ctx, p, "another policy already manages service "+p.Spec.Service)
 			continue
 		}
-		managed[key] = true
-		problem, err := c.manage(ctx, p, ours[key], used, activator)
+		problem, ok, err := c.manage(ctx, p, ours[key], used, activator)
+		managed[key] = ok || err != nil
 		if err != nil {
 			errs = append(errs, fmt.Errorf("service %s: %w", key, err)) // the others go on
 			continue
@@ -100,53 +103,95 @@ func podReady(p *corev1.Pod) bool {
 	return false
 }
 
-// manage leads one service to the activator. It returns a problem that a person has to solve.
-func (c *Controller) manage(ctx context.Context, p *api.WakePolicy, slice *discoveryv1.EndpointSlice, used map[int32]bool, activator []discoveryv1.Endpoint) (problem string, err error) {
+// manage leads one service to the activator. It returns a problem that a person has to solve, and
+// whether the service can be managed at all. One that can't is left alone, or given back.
+//
+// The order matters: the mark and the old selector are saved first, so wherever this stops, release
+// finds the service and can undo it.
+func (c *Controller) manage(ctx context.Context, p *api.WakePolicy, slice *discoveryv1.EndpointSlice, used map[int32]bool, activator []discoveryv1.Endpoint) (problem string, ok bool, err error) {
 	services := c.kube.c.CoreV1().Services(p.Namespace)
 	svc, err := services.Get(ctx, p.Spec.Service, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return "there is no service " + p.Spec.Service, nil
+		return "there is no service " + p.Spec.Service, false, nil
 	}
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	if svc.Labels[labelManaged] == "internal" {
-		return svc.Name + " is an internal service of snooze", nil
+	direct, err := c.directSlices(ctx, svc)
+	if err != nil {
+		return "", false, err
 	}
-	if svc.Spec.Type == corev1.ServiceTypeExternalName || svc.Spec.ClusterIP == corev1.ClusterIPNone {
-		return "service " + svc.Name + " has no cluster IP, so its traffic can't go through the activator", nil
+	if problem := unmanageable(svc, direct); problem != "" {
+		return problem, false, nil
 	}
-	for _, port := range svc.Spec.Ports {
-		if port.Protocol != "" && port.Protocol != corev1.ProtocolTCP {
-			problem = fmt.Sprintf("port %d of service %s is %s; only TCP goes through the activator", port.Port, svc.Name, port.Protocol)
+	if conflict, err := c.internalService(ctx, p, svc, false); err != nil || conflict != "" {
+		return conflict, false, err
+	}
+	saved := map[string]any{}
+	if len(svc.Spec.Selector) > 0 {
+		old, _ := json.Marshal(svc.Spec.Selector)
+		if svc.Annotations[annoSelector] != string(old) {
+			saved["annotations"] = map[string]string{annoSelector: string(old)}
 		}
 	}
-	if conflict, err := c.internalService(ctx, p, svc); err != nil || conflict != "" {
-		return conflict, err
+	if svc.Labels[labelManaged] == "" {
+		saved["labels"] = map[string]string{labelManaged: "true"}
 	}
-	if len(activator) == 0 && svc.Labels[labelManaged] == "" {
-		return "the activator isn't ready, so the service still leads to its pods directly", nil
+	if len(saved) > 0 {
+		if err := c.patchService(ctx, svc, map[string]any{"metadata": saved}); err != nil {
+			return "", true, err
+		}
+	}
+	if _, err := c.internalService(ctx, p, svc, true); err != nil {
+		return "", true, err
+	}
+	if len(activator) == 0 && slice == nil {
+		return "the activator isn't ready, so the service still leads to its pods directly", true, nil
 	}
 	if err := c.activatorSlice(ctx, svc, slice, used, activator); err != nil {
-		return problem, err
+		return "", true, err
 	}
-	if len(svc.Spec.Selector) > 0 || svc.Labels[labelManaged] == "" {
-		meta := map[string]any{"labels": map[string]string{labelManaged: "true"}}
-		if len(svc.Spec.Selector) > 0 {
-			old, _ := json.Marshal(svc.Spec.Selector)
-			meta["annotations"] = map[string]string{annoSelector: string(old)}
-		}
-		body, _ := json.Marshal(map[string]any{"metadata": meta, "spec": map[string]any{"selector": nil}})
-		if _, err := services.Patch(ctx, svc.Name, types.MergePatchType, body, metav1.PatchOptions{}); err != nil {
-			return problem, err
+	if len(svc.Spec.Selector) > 0 {
+		if err := c.patchService(ctx, svc, map[string]any{"spec": map[string]any{"selector": nil}}); err != nil {
+			return "", true, err
 		}
 		logf("service %s/%s now leads to the activator", svc.Namespace, svc.Name)
 	}
-	return problem, c.dropDirect(ctx, svc)
+	return "", true, c.dropDirect(ctx, svc, direct)
 }
 
-// internalService keeps the second service, which selects the pods the policy covers.
-func (c *Controller) internalService(ctx context.Context, p *api.WakePolicy, svc *corev1.Service) (conflict string, err error) {
+// unmanageable says why a service can't go through the activator; empty if it can.
+func unmanageable(svc *corev1.Service, direct []discoveryv1.EndpointSlice) string {
+	if svc.Labels[labelManaged] == "internal" {
+		return svc.Name + " is an internal service of snooze"
+	}
+	if svc.Spec.Type == corev1.ServiceTypeExternalName || svc.Spec.ClusterIP == corev1.ClusterIPNone {
+		return "service " + svc.Name + " has no cluster IP, so its traffic can't go through the activator"
+	}
+	for _, port := range svc.Spec.Ports {
+		if port.Protocol != "" && port.Protocol != corev1.ProtocolTCP {
+			return fmt.Sprintf("port %d of service %s is %s, and only TCP goes through the activator: put it in a service of its own", port.Port, svc.Name, port.Protocol)
+		}
+	}
+	// Somebody else keeps these endpoints, and they couldn't be brought back.
+	if len(svc.Spec.Selector) == 0 && svc.Labels[labelManaged] == "" && len(direct) > 0 {
+		return "service " + svc.Name + " has no selector, and endpoints that were made by hand"
+	}
+	return ""
+}
+
+func (c *Controller) patchService(ctx context.Context, svc *corev1.Service, patch map[string]any) error {
+	body, err := json.Marshal(patch)
+	if err != nil {
+		return err
+	}
+	_, err = c.kube.c.CoreV1().Services(svc.Namespace).Patch(ctx, svc.Name, types.MergePatchType, body, metav1.PatchOptions{})
+	return err
+}
+
+// internalService keeps the second service, which selects the pods the policy covers. Without write it
+// only checks that the name is free.
+func (c *Controller) internalService(ctx context.Context, p *api.WakePolicy, svc *corev1.Service, write bool) (conflict string, err error) {
 	services := c.kube.c.CoreV1().Services(svc.Namespace)
 	want := &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{Name: api.InternalService(svc.Name), Namespace: svc.Namespace,
@@ -159,6 +204,9 @@ func (c *Controller) internalService(ctx context.Context, p *api.WakePolicy, svc
 	}
 	have, err := services.Get(ctx, want.Name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
+		if !write {
+			return "", nil
+		}
 		_, err = services.Create(ctx, want, metav1.CreateOptions{})
 		return "", err
 	}
@@ -168,7 +216,7 @@ func (c *Controller) internalService(ctx context.Context, p *api.WakePolicy, svc
 	if have.Labels[labelManaged] != "internal" {
 		return fmt.Sprintf("a service called %s exists already, and isn't snooze's", want.Name), nil
 	}
-	if reflect.DeepEqual(have.Spec.Selector, want.Spec.Selector) && reflect.DeepEqual(have.Spec.Ports, want.Spec.Ports) {
+	if !write || reflect.DeepEqual(have.Spec.Selector, want.Spec.Selector) && reflect.DeepEqual(have.Spec.Ports, want.Spec.Ports) {
 		return "", nil
 	}
 	have.Spec.Selector, have.Spec.Ports = want.Spec.Selector, want.Spec.Ports
@@ -182,7 +230,9 @@ func (c *Controller) activatorSlice(ctx context.Context, svc *corev1.Service, ha
 	number := map[string]int32{}
 	if have != nil {
 		for _, p := range have.Ports {
-			number[*p.Name] = *p.Port
+			if p.Name != nil && p.Port != nil {
+				number[*p.Name] = *p.Port
+			}
 		}
 	}
 	want := &discoveryv1.EndpointSlice{
@@ -198,9 +248,6 @@ func (c *Controller) activatorSlice(ctx context.Context, svc *corev1.Service, ha
 	}
 	tcp := corev1.ProtocolTCP
 	for _, port := range svc.Spec.Ports {
-		if port.Protocol != "" && port.Protocol != tcp {
-			continue
-		}
 		n, ok := number[port.Name]
 		if !ok {
 			for n = firstPort; used[n]; n++ {
@@ -238,69 +285,103 @@ func sameEndpoints(a, b []discoveryv1.Endpoint) bool {
 	})
 }
 
+// directSlices lists the endpoints of a service that aren't snooze's.
+func (c *Controller) directSlices(ctx context.Context, svc *corev1.Service) ([]discoveryv1.EndpointSlice, error) {
+	l, err := c.kube.c.DiscoveryV1().EndpointSlices(svc.Namespace).List(ctx, metav1.ListOptions{LabelSelector: discoveryv1.LabelServiceName + "=" + svc.Name})
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(l.Items, func(s discoveryv1.EndpointSlice) bool { return s.Labels[api.LabelManagedBy] == api.ManagedBy }), nil
+}
+
 // dropDirect removes the endpoints that still lead to the pods. Kubernetes leaves them in place when a
 // service loses its selector, and then copies the old Endpoints object into yet another slice.
-func (c *Controller) dropDirect(ctx context.Context, svc *corev1.Service) error {
-	endpointSlices := c.kube.c.DiscoveryV1().EndpointSlices(svc.Namespace)
-	l, err := endpointSlices.List(ctx, metav1.ListOptions{LabelSelector: discoveryv1.LabelServiceName + "=" + svc.Name})
-	if err != nil {
+func (c *Controller) dropDirect(ctx context.Context, svc *corev1.Service, direct []discoveryv1.EndpointSlice) error {
+	if len(direct) == 0 {
+		return nil
+	}
+	err := c.kube.c.CoreV1().Endpoints(svc.Namespace).Delete(ctx, svc.Name, metav1.DeleteOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
 		return err
 	}
-	for _, s := range l.Items {
-		if s.Labels[api.LabelManagedBy] == api.ManagedBy {
-			continue
-		}
-		err := c.kube.c.CoreV1().Endpoints(svc.Namespace).Delete(ctx, svc.Name, metav1.DeleteOptions{})
-		if err != nil && !apierrors.IsNotFound(err) {
-			return err
-		}
-		if err := endpointSlices.Delete(ctx, s.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+	for _, s := range direct {
+		if err := c.deleteSlice(ctx, &s); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// release gives the services without a policy back to their pods.
+func (c *Controller) deleteSlice(ctx context.Context, s *discoveryv1.EndpointSlice) error {
+	err := c.kube.c.DiscoveryV1().EndpointSlices(s.Namespace).Delete(ctx, s.Name, metav1.DeleteOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+// release gives the services that no policy manages back to their pods, and clears away what is left.
 func (c *Controller) release(ctx context.Context, managed map[string]bool, ours map[string]*discoveryv1.EndpointSlice) error {
-	l, err := c.kube.c.CoreV1().Services("").List(ctx, metav1.ListOptions{LabelSelector: labelManaged + "=true"})
+	l, err := c.kube.c.CoreV1().Services("").List(ctx, metav1.ListOptions{LabelSelector: labelManaged})
 	if err != nil {
 		return fmt.Errorf("list managed services: %w", err)
 	}
-	for _, svc := range l.Items {
+	internal := map[string]*corev1.Service{} // by the name of the service it belongs to
+	var back []*corev1.Service
+	for i := range l.Items {
+		svc := &l.Items[i]
 		key := svc.Namespace + "/" + svc.Name
-		if managed[key] {
+		if svc.Labels[labelManaged] == "internal" {
+			key = strings.TrimSuffix(key, api.InternalService(""))
+			if !managed[key] {
+				internal[key] = svc
+			}
+		} else if !managed[key] {
+			back = append(back, svc)
+		}
+	}
+	var errs []error
+	failed := map[string]bool{}
+	for _, svc := range back { // first of all they lead to their pods again
+		key := svc.Namespace + "/" + svc.Name
+		if len(svc.Spec.Selector) > 0 {
 			continue
 		}
-		spec := map[string]any{}
-		if old := svc.Annotations[annoSelector]; old != "" && len(svc.Spec.Selector) == 0 {
-			var selector map[string]string
-			if err := json.Unmarshal([]byte(old), &selector); err != nil {
-				logf("service %s: unreadable %s, its selector must be set by hand: %v", key, annoSelector, err)
-			} else {
-				spec["selector"] = selector
+		var selector map[string]string
+		if err := json.Unmarshal([]byte(svc.Annotations[annoSelector]), &selector); err != nil || len(selector) == 0 {
+			if in := internal[key]; in != nil { // it had none, or it was lost: the policy's own is as good
+				selector = in.Spec.Selector
 			}
 		}
-		// The service last: its label is how an interrupted release is found again.
-		if s := ours[key]; s != nil {
-			if err := c.kube.c.DiscoveryV1().EndpointSlices(s.Namespace).Delete(ctx, s.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-				return err
-			}
-		}
-		services := c.kube.c.CoreV1().Services(svc.Namespace)
-		if in, err := services.Get(ctx, api.InternalService(svc.Name), metav1.GetOptions{}); err == nil && in.Labels[labelManaged] == "internal" {
-			if err := services.Delete(ctx, in.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-				return err
-			}
-		}
-		body, _ := json.Marshal(map[string]any{"spec": spec, "metadata": map[string]any{
-			"labels": map[string]any{labelManaged: nil}, "annotations": map[string]any{annoSelector: nil}}})
-		if _, err := services.Patch(ctx, svc.Name, types.MergePatchType, body, metav1.PatchOptions{}); err != nil {
-			return err
+		if err := c.patchService(ctx, svc, map[string]any{"spec": map[string]any{"selector": selector}}); err != nil {
+			errs, failed[key] = append(errs, fmt.Errorf("give back service %s: %w", key, err)), true
+			continue
 		}
 		logf("service %s leads to its pods again", key)
 	}
-	return nil
+	for key, s := range ours {
+		if !managed[key] && !failed[key] {
+			if err := c.deleteSlice(ctx, s); err != nil {
+				errs, failed[key] = append(errs, err), true
+			}
+		}
+	}
+	for key, in := range internal {
+		if failed[key] {
+			continue
+		}
+		if err := c.kube.c.CoreV1().Services(in.Namespace).Delete(ctx, in.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+			errs, failed[key] = append(errs, err), true
+		}
+	}
+	for _, svc := range back { // the mark last: it is how an interrupted release is found again
+		if failed[svc.Namespace+"/"+svc.Name] {
+			continue
+		}
+		errs = append(errs, c.patchService(ctx, svc, map[string]any{"metadata": map[string]any{
+			"labels": map[string]any{labelManaged: nil}, "annotations": map[string]any{annoSelector: nil}}}))
+	}
+	return errors.Join(errs...)
 }
 
 func ownedBy(svc *corev1.Service) []metav1.OwnerReference {

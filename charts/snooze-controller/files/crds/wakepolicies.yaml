@@ -47,6 +47,9 @@ spec:
                   type: string
                   description: How long the service must be unused before its wake request ends.
                   pattern: ^([0-9]+(\.[0-9]+)?(ms|s|m|h))+$
+                  x-kubernetes-validations:
+                    - rule: duration(self) >= duration('1s') && duration(self) <= duration('8760h')
+                      message: must be between 1s and 8760h
                   maxLength: 32
                   default: 20m
                 ignorePaths:
@@ -74,5 +77,8 @@ spec:
                       type: string
                       description: Time between two questions.
                       pattern: ^([0-9]+(\.[0-9]+)?(ms|s|m|h))+$
+                      x-kubernetes-validations:
+                        - rule: duration(self) >= duration('1s') && duration(self) <= duration('8760h')
+                          message: must be between 1s and 8760h
                       maxLength: 32
                       default: 30s

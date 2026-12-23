@@ -172,7 +172,7 @@ func (c *Controller) pass(ctx context.Context) error {
 	known := map[string]bool{}
 	for i := range nodes.Items {
 		n := &nodes.Items[i]
-		if _, managed := n.Labels[api.LabelEnabled]; !managed {
+		if _, managed := n.Labels[api.LabelEnabled]; !managed && !halfway(n) {
 			continue
 		}
 		known[n.Name] = true
@@ -201,6 +201,12 @@ func (c *Controller) askBlocked(ctx context.Context, nodes []corev1.Node, polici
 	}
 	c.askNow(ctx, qs)
 	return nil
+}
+
+// halfway: a sleep of this machine isn't undone yet. If its label is removed now, it is still looked
+// after until it is awake and free again.
+func halfway(n *corev1.Node) bool {
+	return stateOf(n) != Awake || n.Annotations[api.AnnoBlocked] != "" || maintenanceOn(n)
 }
 
 func stateOf(n *corev1.Node) State {
@@ -266,11 +272,17 @@ func (c *Controller) reconcile(ctx context.Context, n *corev1.Node, requests []a
 		o.RetryAt = retryAt(o, requests)
 	}
 	if o.State == Awake && o.Enabled && o.Answering && !o.JobExists {
-		if o.Occupied, err = c.lookupMAC(ctx, n, pods); err != nil {
+		if o.Occupied, err = c.lookupMAC(ctx, n); err != nil {
 			return err
 		}
 	}
-	c.wakeable(ctx, n, pods, f.relays, &o)
+	c.wakeable(ctx, n, f.relays, &o)
+	if own := slices.IndexFunc(pods, c.isSnooze); own >= 0 {
+		o.Occupied = true
+		if o.Enabled {
+			c.warn(ctx, n, "RunsSnooze", fmt.Sprintf("Never sleeps, because snooze itself runs on it (pod %s): move it to a node that is always on", pods[own].Name))
+		}
+	}
 	c.clocks(n.Name, &o)
 
 	act := Decide(o, c.cfg.Timing)
@@ -572,17 +584,18 @@ func maintenanceOn(n *corev1.Node) bool {
 	return false
 }
 
+// isSnooze: a live pod of the controller or the activator. If its machine slept, nothing would wake it.
+func (c *Controller) isSnooze(p corev1.Pod) bool {
+	app := p.Labels["app.kubernetes.io/name"]
+	return p.Namespace == c.cfg.Namespace && (app == "snooze-controller" || app == "snooze-activator") &&
+		p.DeletionTimestamp == nil && !api.Over(&p)
+}
+
 // wakeable finds out whether the machine could be woken again: it needs a zone, a MAC address and a
 // live relay in its zone. Whatever is missing is worth a warning right away, also while it is awake.
-func (c *Controller) wakeable(ctx context.Context, n *corev1.Node, pods []corev1.Pod, relays map[string]bool, o *Observation) {
+func (c *Controller) wakeable(ctx context.Context, n *corev1.Node, relays map[string]bool, o *Observation) {
 	zone := n.Labels[api.LabelZone]
-	own := slices.IndexFunc(pods, func(p corev1.Pod) bool {
-		app := p.Labels["app.kubernetes.io/name"]
-		return p.Namespace == c.cfg.Namespace && (app == "snooze-controller" || app == "snooze-activator")
-	})
 	switch {
-	case own >= 0:
-		o.CannotWake = fmt.Sprintf("snooze itself runs on it (pod %s): move it to a node that is always on", pods[own].Name)
 	case zone == "":
 		o.CannotWake = fmt.Sprintf("it has no zone: set the %s label", api.LabelZone)
 	case api.MAC(n.Annotations) == "":

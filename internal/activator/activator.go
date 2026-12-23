@@ -13,8 +13,10 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -149,7 +151,7 @@ func (a *Activator) allPolicies() []api.WakePolicy {
 	objs, _ := a.policies.List(labels.Everything())
 	out := make([]api.WakePolicy, 0, len(objs))
 	for _, o := range objs {
-		if p, err := api.From[api.WakePolicy](o); err == nil {
+		if p, err := api.Policy(o); err == nil {
 			out = append(out, *p)
 		} else {
 			log.Printf("wake policy: %v", err)
@@ -175,7 +177,7 @@ func (a *Activator) sync() {
 		keepService[key] = true
 		svc := a.services[key]
 		if svc == nil {
-			svc = &service{a: a, namespace: s.Namespace, name: name, verified: map[types.UID]string{}}
+			svc = newService(a, s.Namespace, name)
 			a.services[key] = svc
 		}
 		svc.policy.Store(p)
@@ -215,14 +217,15 @@ func (a *Activator) sync() {
 }
 
 func (a *Activator) close() {
-	a.mu.Lock()
-	defer a.mu.Unlock()
 	a.ready.Store(false)
-	for _, l := range a.ports {
+	a.mu.Lock()
+	open := slices.Collect(maps.Values(a.ports))
+	for _, l := range open {
 		l.close()
 	}
-	for f := range a.flows {
-		f.cancel(errors.New("the activator stops"))
+	a.mu.Unlock()
+	for _, l := range open { // so that held callers get an answer
+		<-l.closed
 	}
 }
 
@@ -240,7 +243,7 @@ func (a *Activator) requestGone(obj any) {
 	if _, ok := obj.(*unstructured.Unstructured); !ok {
 		return
 	}
-	if r, err := api.From[api.WakeRequest](obj); err == nil {
+	if r, err := api.Request(obj); err == nil {
 		if s := a.service(r.Spec.Because.Service); s != nil {
 			s.lostRequest(r.Name)
 		}
@@ -270,7 +273,7 @@ func (a *Activator) report(ctx context.Context) error {
 		return err
 	}
 	for _, o := range objs {
-		if r, err := api.From[api.WakeRequest](o); err == nil && r.Spec.Because.Service != "" {
+		if r, err := api.Request(o); err == nil && r.Spec.Because.Service != "" {
 			if s := a.service(r.Spec.Because.Service); s != nil {
 				s.adopt(r, now)
 			}
@@ -352,12 +355,11 @@ type flow struct {
 	to        backend
 	cancel    context.CancelCauseFunc
 	waiting   atomic.Bool // a web request that waits for its answer
+	ignored   bool        // it doesn't keep the machine awake
 	downSince time.Time   // since when its machine hasn't been awake
 }
 
-func (a *Activator) track(to backend, waiting bool, cancel context.CancelCauseFunc) *flow {
-	f := &flow{to: to, cancel: cancel}
-	f.waiting.Store(waiting)
+func (a *Activator) track(f *flow) *flow {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.flows[f] = struct{}{}
@@ -384,11 +386,12 @@ func (a *Activator) checkFlows(now time.Time) {
 		}
 		p, perr := a.pods.Pods(f.to.pod.Namespace).Get(f.to.pod.Name)
 		switch {
-		case perr != nil || p.UID != f.to.pod.UID || p.Status.PodIP != f.to.pod.Status.PodIP ||
-			p.Status.Phase == corev1.PodFailed || p.Status.Phase == corev1.PodSucceeded:
+		case perr != nil || p.UID != f.to.pod.UID || p.Status.PodIP != f.to.pod.Status.PodIP || api.Over(p):
 			f.cancel(errors.New("the pod is gone"))
 		case err != nil || n.Status.NodeInfo.BootID != f.to.boot:
 			f.cancel(errors.New("the machine was restarted"))
+		case f.ignored && !f.downSince.IsZero():
+			f.cancel(errors.New("the machine went to sleep"))
 		// A machine never sleeps while a web request waits for its answer, so this one crashed or lost
 		// its network. Giving up lets the wake request end if nobody else needs the machine.
 		case f.waiting.Load() && !f.downSince.IsZero() && now.Sub(f.downSince) > a.cfg.Hold:
