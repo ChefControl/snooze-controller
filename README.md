@@ -4,7 +4,8 @@
 
 Lets power-hungry Kubernetes nodes, such as a GPU machine, sleep until something needs them. A sleeping
 node is suspended to RAM, and its pods stay where they are. When a request, a job or you need it, snooze
-wakes it, typically in 30 to 40 seconds, and nothing has to be rescheduled or reloaded.
+wakes it, and nothing has to be rescheduled or reloaded. On the machine we measured, that takes
+[under half a minute](docs/architecture.md#how-long-it-takes).
 
 > **A machine is awake while at least one wake request names it. When none are left, it goes to sleep.**
 
@@ -62,7 +63,8 @@ spec:
 ```
 
 Its pods also need two tolerations, so Kubernetes doesn't evict them while the machine sleeps:
-[what a workload needs](docs/architecture.md#what-a-workload-needs).
+[what a workload needs](docs/architecture.md#what-a-workload-needs). Then
+[try the machine once](docs/operations.md#try-a-machine) while you are next to it.
 
 > [!CAUTION]
 > Snooze doesn't check who is calling. Anything that reaches a managed service can wake its machine. Put

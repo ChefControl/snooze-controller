@@ -346,6 +346,8 @@ Nothing in the design turned out to be impossible. These are the places where th
 
 ## Still open
 
+**Tried on a real machine:** a real suspend and wake, the MAC lookup, held calls (also after 11 minutes of sleep), a long streamed answer, the power button, a missing relay, and an LLM on a graphics card that was still loaded afterwards. The [measured times](../architecture.md#how-long-it-takes) are shorter than the 30 to 40 seconds assumed here.
+
 **How do distant machines join?** They connect to the control plane over a private network such as Tailscale. The relay for other zones is built and tested with several zones in one test cluster. Two things still need testing on real machines at a second site:
 
 - **Both directions.** The remote machine must reach the control plane's node address, and the control plane must reach the remote machine.

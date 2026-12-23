@@ -5,6 +5,7 @@ Commands assume the release is in `snooze-system`. `NODE` is a machine that slee
 - [See what it is doing](#see-what-it-is-doing)
 - [Everyday commands](#everyday-commands)
 - [Add a machine, a site or a service](#add-a-machine-a-site-or-a-service)
+- [Try a machine](#try-a-machine)
 - [Upgrading from 0.3](#upgrading-from-03)
 - [Removing snooze](#removing-snooze)
 - [Troubleshooting](#troubleshooting)
@@ -56,17 +57,57 @@ node selector.
   `snooze/enabled=true` while it is awake. Its MAC address is looked up within a minute.
 - **Dual-boot machine:** make Linux the default. A wake signal can't choose which system starts. After
   using the other system, restart or shut down.
-- **Site:** give its nodes their own zone, and label one always-on node there `snooze/relay=true`.
+- **Site:** give its nodes their own zone, and label one always-on node there `snooze/relay=true`. If that
+  node has a taint, add it to `relay.tolerations` in the chart's values.
   Joining machines over a private network such as Tailscale has not been tested yet. Check that both sides
   reach each other's node address, and that the cluster network's packet size fits (Tailscale carries at
   most 1280 bytes).
 - **Service:** see [what a workload needs](architecture.md#what-a-workload-needs), then write a
   [policy](configuration.md#wake-policy).
 
+## Try a machine
+
+Do this once for each new machine, before you rely on it. Stay next to it: if a wake fails, only its power
+button brings it back.
+
+**1. Hold it awake, and allow it to sleep.** It should stay on for as long as the request exists.
+
+```bash
+kubectl create -f - <<EOF
+apiVersion: snooze.chefcontrol.github.io/v1alpha1
+kind: WakeRequest
+metadata: {name: try}
+spec: {node: NODE, because: {manual: trying sleep and wake}}
+EOF
+kubectl label node NODE snooze/enabled=true --overwrite
+```
+
+**2. Let it sleep.** About a minute after this it should be off, and not answer a ping:
+
+```bash
+kubectl delete wakerequest try
+```
+
+If it stays on, `kubectl get wakerequests` and the node's events say why.
+
+**3. Wake it.** Create the request from step 1 again. The machine should come back by itself, and the
+request's phase should become `Ready`. Then delete the request.
+
+**4. Call a service on it while it sleeps,** if it has a policy. The call should be answered, and the pod
+should show no restart. Try it once more after 10 minutes of sleep: that is long enough for Kubernetes to
+evict a pod without the [tolerations](architecture.md#what-a-workload-needs). If the pod uses a graphics card,
+make sure the call really uses it.
+
 ## Upgrading from 0.3
 
 Snooze no longer needs Traefik, API keys or a readiness gate. Traffic goes through the activator, and each
 workload gets a policy. Managed services are briefly unreachable during steps 3 and 5, so pick a quiet moment.
+
+Version 0.3 let a machine sleep after 20 quiet minutes. Now it sleeps about a minute after its last wake
+request ends, and only traffic to a service with a policy, a busy probe, a job or you can cause one.
+**Anything else that runs there no longer keeps the machine awake.** Go through it before step 6.
+
+Save your values first, and note `snooze/mac` of each machine: you need both to go back.
 
 > [!WARNING]
 > **API keys are no longer checked.** If anything outside your own network can reach the Traefik
@@ -89,8 +130,8 @@ kubectl label node ALWAYS_ON_NODE snooze/relay=true
 If other software in the cluster already uses the zone label, check first what a new value would change.
 
 **3. Take the two middlewares off the Traefik entrypoint,** `snooze-system-snooze-wake@kubernetescrd` and
-`snooze-system-snooze-hold@kubernetescrd`. The upgrade deletes them, and an entrypoint that names a missing
-middleware answers nothing. The entrypoint and its routes can stay as they are.
+`snooze-system-snooze-hold@kubernetescrd`. The upgrade deletes them, and as long as the entrypoint names a
+missing middleware, every route on it answers `404`. The entrypoint and its routes can stay as they are.
 
 **4. Clean up your values and upgrade.** Remove `traefik` and `auth`; the chart refuses them. Under
 `config`, remove what the table below replaces. Remove `image.digest` and `image.tag`, or set them to the
@@ -100,6 +141,11 @@ new version: the old image has no activator and no relay. Don't use `--reuse-val
 helm upgrade snooze-controller oci://ghcr.io/chefcontrol/charts/snooze-controller \
   -n snooze-system -f values.yaml
 ```
+
+If k3s installed snooze from a `HelmChart` object, change that object instead of running `helm`. Set
+`spec.version` and `spec.valuesContent` **in one change**, because the new chart refuses the old values. Set
+`spec.failurePolicy: abort` in the same change: by default, k3s uninstalls and reinstalls a chart when its upgrade
+fails. A Traefik that came with k3s has its entrypoints in the `HelmChartConfig` named `traefik`.
 
 Before you go on, all three programs must be ready:
 
@@ -132,7 +178,8 @@ spec:
   ignorePaths: [/health, /healthz, /v1/models]
 ```
 
-**6. Check, then let it sleep.** The service should have no selector any more, and a request should work.
+**6. Check, then let it sleep.** The service should have no selector any more, and a request should work. Then
+[try the machine](#try-a-machine).
 
 ```bash
 kubectl -n llm get service llm -o wide
@@ -145,8 +192,13 @@ kubectl label node NODE snooze/enabled=true --overwrite
 from the workload. That restarts its pods; until then snooze keeps the gate open. Remove the node
 annotations `snooze/after` and `snooze/stay-awake`, and delete the Secret with the API keys.
 
-**Going back to 0.3:** set `snooze/enabled=false`, delete the policies and wait until the services have
-their selectors again. Then `helm rollback` and put the middlewares back on the entrypoint.
+**Going back to 0.3:**
+
+1. Wake the machine and set `snooze/enabled=false`.
+2. Delete the policies, and wait until `kubectl get services -A -l snooze/managed` finds nothing.
+3. Run `helm rollback`, or put the old version and values back in the `HelmChart` object, again in one change.
+4. Put the middlewares back on the entrypoint once they exist again.
+5. Set `snooze/mac` if you removed it: 0.3 doesn't look it up.
 
 ## Removing snooze
 
@@ -176,5 +228,6 @@ In this order, because only a running controller gives the services back and wak
 | Requests get `503` after 3 minutes | The machine or its pod didn't come back in time | The activator's log says what it waited for |
 | Requests get `503 asleep` | The path is in `ignorePaths`: expected | Send a real request to wake it |
 | The service's selector comes and goes | Another tool keeps applying it | Leave `spec.selector` out of the manifest: [how the routing works](architecture.md#traffic-the-activator) |
+| Every route on a Traefik entrypoint answers `404` after the upgrade | The entrypoint still names the middlewares of 0.3 | [Step 3 of the upgrade](#upgrading-from-03) |
 | Pods were evicted while it slept | The tolerations are missing | [What a workload needs](architecture.md#what-a-workload-needs) |
 | Event `SnoozeRepaired`, or `SnoozeStateMismatch` with "never undone" | Something changed `snooze/state`, usually labels in the node agent's configuration | Remove the `snooze/*` labels there and set them with `kubectl label` |

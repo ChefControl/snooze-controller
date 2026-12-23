@@ -10,6 +10,7 @@ This page describes how snooze works. The [design](design/README.md) explains wh
 - [Busy pods](#busy-pods)
 - [Waking: the relays](#waking-the-relays)
 - [Going to sleep](#going-to-sleep)
+- [How long it takes](#how-long-it-takes)
 - [States](#states)
 - [When a part is down](#when-a-part-is-down)
 - [Permissions](#permissions)
@@ -202,6 +203,20 @@ instance to `snooze/enabled=false`, they start over.
 A machine only goes to sleep if it can be woken again. It needs a zone, a MAC address and a live relay. It
 also stays awake if snooze's own controller or activator runs on it.
 
+## How long it takes
+
+Measured on one desktop machine with a graphics card, a cable, and the default settings:
+
+| What | Time |
+| --- | --- |
+| Last wake request gone → suspended | 65 to 70 s |
+| Wake request → marked awake | 14 to 24 s |
+| Call to a sleeping machine → answer | 24 to 26 s, also after 11 minutes of sleep, and from an LLM that was still loaded |
+| The same, but called 11 s after the suspend | 44 s |
+
+The last one is slower on purpose. A wake counts only once the suspend job can't still be running, 45 seconds
+after it was created (`SNOOZE_SETTLE`). How fast a machine resumes depends on its hardware.
+
 ## States
 
 ```mermaid
@@ -229,7 +244,7 @@ stateDiagram-v2
 - **After a suspend that did nothing,** the next one is tried after 2, 4, 8 minutes and so on, up to an hour,
   with the warning `SuspendFailed`.
 - **A machine that somebody else cordoned** is still cordoned after a sleep.
-- **A machine you switch on yourself** goes back to sleep after about a minute if nothing needs it.
+- **A machine you switch on yourself** goes back to sleep after a minute or two if nothing needs it.
 - If the label says `awake` but the suspend job is still there, something else changed the label. Snooze
   then undoes the rest of the sleep (event `SnoozeRepaired`).
 

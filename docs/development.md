@@ -44,6 +44,10 @@ go test -race ./test            # LOGS=1 and -v show what the programs log
 With Go, Docker, kind, kubectl and Helm, `test/kind/run.sh` runs everything in a throwaway cluster with its own
 name and kubeconfig. There, "suspending" the worker only stops its kubelet, and a real wake signal starts it again.
 
+What no test covers is real hardware: the suspend itself, the network card, and drivers after a resume. After a
+change to any of those, [try a real machine](operations.md#try-a-machine). The chart in the repository carries the
+version of an older release, so when you install from a checkout, set `image.tag` to an image with your change.
+
 ## CI and releases
 
 `.github/workflows/ci.yml`:

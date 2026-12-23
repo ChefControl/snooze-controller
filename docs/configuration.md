@@ -45,7 +45,7 @@ spec:
 | `snooze/enabled=true` (label) | You | Snooze may suspend this machine. With `false` it is never suspended, but still woken. Without the label, snooze leaves it alone, once a sleep that has begun is undone |
 | `snooze/relay=true` (label) | You | Run a wake relay on this node. It must always be on |
 | `topology.kubernetes.io/zone` (label) | You | The local network the node is on |
-| `snooze/mac` | You, optional | MAC address for wake signals. Wins over the one that was looked up. If it isn't valid, the machine never sleeps |
+| `snooze/mac` | You, optional | MAC address for wake signals. Usually not needed. Wins over the one that was looked up. If it isn't valid, the machine never sleeps |
 | `snooze/found-mac` | Controller | The address that was looked up |
 | `snooze/boot-id` | Controller | The boot it was looked up for. Remove it to look again |
 | `snooze/state` (label), `snooze/since` | Controller | `awake`, `snoozing` or `waking`, and since when |
