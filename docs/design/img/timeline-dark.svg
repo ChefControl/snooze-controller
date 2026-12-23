@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 240" width="880" height="240" role="img" aria-label="A traffic request keeps the machine awake from 14:00 to 14:21. A busy request keeps it awake from 14:01 to 14:46. The machine sleeps at about 14:47.">
+<title>A traffic request keeps the machine awake from 14:00 to 14:21. A busy request keeps it awake from 14:01 to 14:46. The machine sleeps at about 14:47.</title>
+<style>text{font:600 16px system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;fill:#e6ebe8;text-anchor:middle}
+.s{font-weight:400;font-size:14px;fill:#a3b0ab} .l{text-anchor:start} .r{text-anchor:end}
+.n{fill:#1c2320;stroke:#3d4c45} .g{fill:#1d3a2e;stroke:#7fcfae} .z{fill:#3a2f1a;stroke:#e8c07a} .b{fill:#43241f;stroke:#e59482}
+.p{fill:none;stroke:#3d4c45} .d{fill:none;stroke:#3d4c45;stroke-dasharray:6 5} .t{stroke:#3d4c45;fill:none}
+.a{fill:none;stroke:#a3b0ab;stroke-width:1.6;marker-end:url(#m)} .q{fill:#141917}</style>
+<defs><marker id="m" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M1 1L9 5L1 9" fill="none" stroke="#a3b0ab" stroke-width="1.5"/></marker></defs>
+<rect class="q" width="880" height="240" rx="12"/>
+<path class="t" stroke-dasharray="2 5" d="M200 44V232"/><text class="s" x="200" y="32">14:00</text>
+<path class="t" stroke-dasharray="2 5" d="M330 44V232"/><text class="s" x="330" y="32">14:10</text>
+<path class="t" stroke-dasharray="2 5" d="M460 44V232"/><text class="s" x="460" y="32">14:20</text>
+<path class="t" stroke-dasharray="2 5" d="M590 44V232"/><text class="s" x="590" y="32">14:30</text>
+<path class="t" stroke-dasharray="2 5" d="M720 44V232"/><text class="s" x="720" y="32">14:40</text>
+<text class="l" x="24" y="79">Traffic request</text>
+<rect class="g" x="200" y="56" width="273" height="36" rx="6"/><text class="s" x="336.5" y="79.0">someone is using the service</text>
+
+<text class="l" x="24" y="127">Busy request</text>
+<rect class="g" x="213" y="104" width="585" height="36" rx="6"/><text class="s" x="505.5" y="127.0">the app is encoding in the background</text>
+
+<text class="l" x="24" y="175">Machine</text>
+<rect class="z" x="200" y="152" width="618" height="36" rx="6"/><text class="s" x="509.0" y="175.0">awake</text>
+
+<rect class="d" x="817.5" y="152" width="46" height="36" rx="6"/>
+<text class="s l" x="200" y="214">woken by the upload</text>
+<text class="s" x="473" y="214">20 quiet minutes</text>
+<text class="s r" x="798" y="214">work done, sleeps soon after</text>
+
+</svg>

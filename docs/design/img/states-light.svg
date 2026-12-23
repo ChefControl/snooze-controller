@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 322" width="880" height="322" role="img" aria-label="Awake becomes snoozing when nothing needs the machine or it is silent for a minute. Snoozing becomes waking when a wake request arrives. Waking becomes awake when the machine answers, or snoozing after 3 minutes.">
+<title>Awake becomes snoozing when nothing needs the machine or it is silent for a minute. Snoozing becomes waking when a wake request arrives. Waking becomes awake when the machine answers, or snoozing after 3 minutes.</title>
+<style>text{font:600 16px system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;fill:#1a2420;text-anchor:middle}
+.s{font-weight:400;font-size:14px;fill:#53625b} .l{text-anchor:start} .r{text-anchor:end}
+.n{fill:#ffffff;stroke:#bccac3} .g{fill:#daf0e5;stroke:#2b7d5b} .z{fill:#fbeccb;stroke:#94650f} .b{fill:#fbe2dc;stroke:#b3412f}
+.p{fill:none;stroke:#bccac3} .d{fill:none;stroke:#bccac3;stroke-dasharray:6 5} .t{stroke:#bccac3;fill:none}
+.a{fill:none;stroke:#53625b;stroke-width:1.6;marker-end:url(#m)} .q{fill:#f5f9f7}</style>
+<defs><marker id="m" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M1 1L9 5L1 9" fill="none" stroke="#53625b" stroke-width="1.5"/></marker></defs>
+<rect class="q" width="880" height="322" rx="12"/>
+<rect class="g" x="40" y="40" width="200" height="70" rx="8"/><text x="140.0" y="81.0">Awake</text>
+<rect class="z" x="640" y="40" width="200" height="70" rx="8"/><text x="740.0" y="81.0">Snoozing</text>
+<rect class="n" x="340" y="230" width="200" height="70" rx="8"/><text x="440.0" y="271.0">Waking</text>
+<path class="a" d="M240 60H638"/>
+<text class="s" x="440" y="50">nothing needs it, or silent for 1 minute</text>
+<path class="a" d="M640 92H242"/>
+<text class="s" x="440" y="113">found running</text>
+<path class="a" d="M770 110V276H542"/>
+<text class="s" x="660" y="297">a wake request arrives</text>
+<path class="a" d="M480 230V170H700V112"/>
+<text class="s" x="590" y="160">no answer for 3 minutes</text>
+<path class="a" d="M340 265H140V112"/>
+<text class="s" x="238" y="287">the machine answers</text>
+
+</svg>
