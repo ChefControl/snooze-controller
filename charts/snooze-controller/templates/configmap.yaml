@@ -9,7 +9,3 @@ data:
   {{- range $k, $v := .Values.config }}
   {{ $k }}: {{ $v | toString | quote }}
   {{- end }}
-  {{- with .Values.auth.existingSecret }}
-  SNOOZE_KEYS_DIR: /etc/snooze/keys
-  SNOOZE_AUTH_MODE: {{ $.Values.auth.mode | quote }}
-  {{- end }}

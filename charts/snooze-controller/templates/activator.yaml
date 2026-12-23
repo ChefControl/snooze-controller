@@ -1,0 +1,134 @@
+# All traffic to the managed services goes through the activator. There is one copy: it vouches for how
+# long each service has been quiet, and two could contradict each other.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: snooze-activator
+  labels: {{- include "snooze.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {{- include "snooze.selector" (list . "activator") | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "snooze.podLabels" (list . "activator") | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      serviceAccountName: snooze-activator
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext: {{- include "snooze.podSecurity" . | nindent 8 }}
+      containers:
+        - name: activator
+          image: {{ include "snooze.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [/snooze-activator]
+          envFrom:
+            - configMapRef:
+                name: {{ include "snooze.name" . }}
+          env:
+            - name: SNOOZE_ACTIVATOR_LISTEN
+              value: {{ printf ":%v" .Values.activator.port | quote }}
+            - name: SNOOZE_POD
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          ports:
+            - name: http
+              containerPort: {{ .Values.activator.port }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          securityContext: {{- include "snooze.containerSecurity" . | nindent 12 }}
+          resources: {{- toYaml .Values.activator.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: snooze-activator
+  labels: {{- include "snooze.labels" . | nindent 4 }}
+---
+# The activator reads where traffic can go, and writes wake requests. It can't end one, and it can't
+# change a service: only the controller decides where a service leads.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: snooze-activator
+  labels: {{- include "snooze.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [nodes, pods]
+    verbs: [get, list, watch]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [get, list, watch]
+  - apiGroups: [snooze.chefcontrol.github.io]
+    resources: [wakepolicies]
+    verbs: [get, list, watch]
+  - apiGroups: [snooze.chefcontrol.github.io]
+    resources: [wakerequests]
+    verbs: [get, list, watch, create]
+  - apiGroups: [snooze.chefcontrol.github.io]
+    resources: [wakerequests/status]
+    verbs: [patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: snooze-activator
+  labels: {{- include "snooze.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: snooze-activator
+subjects:
+  - kind: ServiceAccount
+    name: snooze-activator
+    namespace: {{ .Release.Namespace }}
+---
+# Its report, and the ports it has to listen on. These are ConfigMaps and not Leases, because the relays
+# can write Leases here, and a relay must not be able to say that a service is quiet.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: snooze-activator
+  labels: {{- include "snooze.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [snooze-activator]
+    verbs: [patch]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [snooze-ports]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: snooze-activator
+  labels: {{- include "snooze.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: snooze-activator
+subjects:
+  - kind: ServiceAccount
+    name: snooze-activator
+    namespace: {{ .Release.Namespace }}

@@ -1,6 +1,3 @@
-{{- if not (has .Values.auth.mode (list "enforce" "log")) }}
-{{- fail "auth.mode must be enforce or log" }}
-{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -20,19 +17,20 @@ spec:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
     spec:
       serviceAccountName: {{ include "snooze.name" . }}
-      # Host network: wake packets are LAN broadcasts, and the probe reaches pod IPs over the CNI.
-      hostNetwork: true
-      dnsPolicy: ClusterFirstWithHostNet
       {{- with .Values.nodeSelector }}
       nodeSelector: {{- toYaml . | nindent 8 }}
       {{- end }}
       {{- with .Values.tolerations }}
       tolerations: {{- toYaml . | nindent 8 }}
       {{- end }}
+      securityContext: {{- include "snooze.podSecurity" . | nindent 8 }}
       containers:
         - name: controller
           image: {{ include "snooze.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - name: SNOOZE_IMAGE # for the MAC lookup job
+              value: {{ include "snooze.image" . }}
           envFrom:
             - configMapRef:
                 name: {{ include "snooze.name" . }}
@@ -47,14 +45,5 @@ spec:
             httpGet:
               path: /healthz
               port: {{ .Values.port }}
+          securityContext: {{- include "snooze.containerSecurity" . | nindent 12 }}
           resources: {{- toYaml .Values.resources | nindent 12 }}
-          {{- with .Values.auth.existingSecret }}
-          volumeMounts:
-            - name: api-keys
-              mountPath: /etc/snooze/keys
-              readOnly: true
-      volumes:
-        - name: api-keys
-          secret:
-            secretName: {{ . }}
-          {{- end }}

@@ -1,30 +1,28 @@
 # snooze-controller chart
 
-Installs [snooze-controller](https://github.com/ChefControl/snooze-controller): its Deployment (host
-network, one replica), RBAC, ConfigMap, Service and the two Traefik Middlewares.
+Installs [snooze-controller](https://github.com/ChefControl/snooze-controller): the controller and the
+activator (one copy each), a wake relay on every node labelled `snooze/relay=true`, the two CRDs, and the
+permissions for each program.
 
 ```bash
-# API keys: one entry per client, created by you, never in values
-kubectl -n snooze-system create secret generic snooze-api-keys --from-file=webui=./webui.key
-
-helm install snooze-controller oci://ghcr.io/chefcontrol/charts/snooze-controller --version 0.3.1 \
-  -n snooze-system \
-  --set traefik.wake.node=gpu-node \
-  --set auth.existingSecret=snooze-api-keys \
-  --set nodeSelector."kubernetes\.io/hostname"=control-plane-node \
-  --set config.SNOOZE_BROADCAST=192.0.2.255
+helm install snooze-controller oci://ghcr.io/chefcontrol/charts/snooze-controller \
+  -n snooze-system --create-namespace \
+  --set nodeSelector."kubernetes\.io/hostname"=always-on-node
 ```
 
-Then put `snooze-system-snooze-wake@kubernetescrd` and `snooze-system-snooze-hold@kubernetescrd`, in
-that order, on the Traefik entrypoint that serves the node (`helm status` prints this again).
+`helm status` prints what to do next. Coming from 0.3, follow the
+[upgrade guide](../../docs/operations.md#upgrading-from-03): the values `traefik` and `auth` are gone.
 
 | Value | Default | Meaning |
 | --- | --- | --- |
-| `traefik.wake.node` | (required) | Node that requests on the entrypoint wake |
-| `auth.existingSecret` | `""` | Secret with API keys; empty: no keys checked |
-| `auth.mode` | `enforce` | `enforce` or `log` |
+| `nodeSelector` | `{}` | Put the controller and the activator on an always-on node |
 | `image.digest` | `""` | Pin the image (`sha256:…`); wins over `image.tag` |
-| `nodeSelector` | `{}` | Put it on an always-on node |
-| `config` | `{}` | Any `SNOOZE_*` setting, see [configuration](../../docs/configuration.md) |
+| `config` | `{}` | Any `SNOOZE_*` setting, see [configuration](../../docs/configuration.md#settings) |
+| `policyEditor.create` | `true` | The ClusterRole `snooze-policy-editor`, to bind to people who write policies |
+| `policyEditor.aggregate` | `false` | Add it to Kubernetes' `admin` and `edit` roles |
 
 All values are documented in [`values.yaml`](values.yaml) and validated by `values.schema.json`.
+
+Uninstalling leaves the CRDs, and so your policies and wake requests, in place. Delete the policies
+first, or their services keep pointing at the activator:
+[removing snooze](../../docs/operations.md#removing-snooze).

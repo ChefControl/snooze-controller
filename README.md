@@ -2,64 +2,81 @@
 
 [![ci](https://github.com/ChefControl/snooze-controller/actions/workflows/ci.yml/badge.svg)](https://github.com/ChefControl/snooze-controller/actions/workflows/ci.yml)
 
-Lets a power-hungry Kubernetes node, such as a GPU box serving an LLM, sleep when nobody uses it,
-and wakes it on the next request. The node suspends to RAM instead of idling at full power. Its pods
-stay where they are, so the first request after a wake only waits for the machine to resume
-(typically 30 to 40 s) and nothing has to be rescheduled or reloaded.
+Lets power-hungry Kubernetes nodes, such as a GPU machine, sleep until something needs them. A sleeping
+node is suspended to RAM, and its pods stay where they are. When a request, a job or you need it, snooze
+wakes it, and nothing has to be rescheduled or reloaded. On the machine we measured, that takes
+[under half a minute](docs/architecture.md#how-long-it-takes).
+
+> **A machine is awake while at least one wake request names it. When none are left, it goes to sleep.**
 
 ## How it works
 
 ```mermaid
-flowchart TB
-  client(["Client"])
-  traefik["Traefik entrypoint"]
-  ctrl["snooze-controller"]
-  pod["LLM pod on the GPU node"]
-  client -->|"1. request with API key"| traefik
-  traefik -->|"2. may it pass?"| ctrl
-  ctrl -.->|"3. Wake-on-LAN if asleep"| pod
-  traefik -->|"4. forward when ready"| pod
-  ctrl -.->|"idle 20 min: suspend"| pod
+flowchart LR
+  caller(["Caller"]) --> activator["Activator"]
+  activator -->|"passes on, or holds<br/>while the machine wakes"| pod["Pod on the machine"]
+  activator -.->|"in use"| request[("Wake requests")]
+  job(["Jobs, busy pods, you"]) -.-> request
+  request -.-> controller["Controller"]
+  controller -.->|"marks it as waking"| relay["Wake relay"]
+  relay -.->|"Wake-on-LAN"| pod
+  controller -.->|"nothing needs it: suspend"| pod
 ```
 
-Every request to the node's Traefik entrypoint first passes a ForwardAuth hook into the controller.
-The controller checks the API key, records the activity and, if the node is asleep, sends a
-Wake-on-LAN packet, while a Retry middleware holds the request until the pods are ready again.
-After 20 idle minutes the controller cordons the node, marks its pods not ready and runs a one-shot
-Job that suspends it. [Architecture](docs/architecture.md) has the details and diagrams.
+| Reason to be awake | Starts when | Ends when |
+| --- | --- | --- |
+| **Traffic** | A connection arrives for a service on the machine. It is held until the machine is awake | The service was unused for its quiet time (20 minutes unless you change it) |
+| **Job** | A job names the machine in its node selector, or runs on it | The job is over |
+| **Busy pod** | A pod answers "busy" when asked | It answers "idle" |
+| **Manual** | You create a wake request | You delete it, or its end time passes |
 
-**Needs:** Traefik (k3s ships it), an always-on node for the controller on the same LAN, and a
-sleeping node with Wake-on-LAN enabled.
+Apps never call snooze. [Architecture](docs/architecture.md) explains each part, and the
+[design](docs/design/README.md) has the reasons behind it.
+
+**Needs:** an always-on node on the same network as each machine that sleeps, and Wake-on-LAN enabled
+on those machines. Coming from version 0.3? See the [upgrade guide](docs/operations.md#upgrading-from-03).
 
 ## Install
 
 ```bash
-kubectl create namespace snooze-system
-kubectl -n snooze-system create secret generic snooze-api-keys --from-file=webui=./webui.key
-helm install snooze-controller oci://ghcr.io/chefcontrol/charts/snooze-controller --version 0.3.1 \
-  -n snooze-system --set traefik.wake.node=gpu-node --set auth.existingSecret=snooze-api-keys
-kubectl label node gpu-node snooze/enabled=true
-kubectl annotate node gpu-node snooze/mac=aa:bb:cc:dd:ee:ff
+helm install snooze-controller oci://ghcr.io/chefcontrol/charts/snooze-controller \
+  -n snooze-system --create-namespace --set nodeSelector."kubernetes\.io/hostname"=always-on-node
+
+kubectl label node always-on-node gpu-node topology.kubernetes.io/zone=site-a  # one zone is one local network
+kubectl label node always-on-node snooze/relay=true                            # sends the wake signals there
+kubectl label node gpu-node snooze/enabled=true                                # may sleep
 ```
 
-Then attach the two Middlewares to the entrypoint (the install notes print their names) and give
-the workload its readiness gate and tolerations ([what a workload needs](docs/architecture.md#what-a-workload-needs)).
+Then write a policy for each service that should wake the machine:
 
-## Key configuration
+```yaml
+apiVersion: snooze.chefcontrol.github.io/v1alpha1
+kind: WakePolicy
+metadata:
+  name: encoder
+  namespace: video
+spec:
+  selector: {app: encoder}
+  service: encoder
+  quietTime: 20m
+  busyProbe: {path: /busy, port: 8080}  # optional, for apps that work in the background
+```
 
-| Setting | Default | |
-| --- | --- | --- |
-| `snooze/after` (node annotation) | `20m` | Idle time before the node sleeps |
-| `snooze/stay-awake` (node annotation) | none | Daily `HH:MM-HH:MM` window that keeps it awake |
-| `auth.existingSecret`, `auth.mode` | none, `enforce` | API keys: `Authorization: Bearer` or `x-api-key`; 401 without one |
-| `config.SNOOZE_BROADCAST` | `255.255.255.255` | Where Wake-on-LAN packets go |
+Its pods also need two tolerations, so Kubernetes doesn't evict them while the machine sleeps:
+[what a workload needs](docs/architecture.md#what-a-workload-needs). Then
+[try the machine once](docs/operations.md#try-a-machine) while you are next to it.
+
+> [!CAUTION]
+> Snooze doesn't check who is calling. Anything that reaches a managed service can wake its machine. Put
+> a login or key check in front before you open one to the internet.
 
 ## Docs
 
-- [Architecture](docs/architecture.md): components, request path, going to sleep, state machine, API keys
-- [Operations](docs/operations.md): status, metrics, switches, key rotation, troubleshooting
-- [Configuration](docs/configuration.md): labels, annotations, environment variables, endpoints
+- [Architecture](docs/architecture.md): the parts, the path of a connection, going to sleep, states, permissions
+- [Operations](docs/operations.md): status, everyday commands, upgrading, troubleshooting
+- [Configuration](docs/configuration.md): wake policies and requests, labels, settings, metrics
 - [Development and releases](docs/development.md): layout, tests, CI, releasing
 - [Helm chart](charts/snooze-controller/README.md): values
+- [Design](docs/design/README.md): why it works this way
 
 MIT licensed.

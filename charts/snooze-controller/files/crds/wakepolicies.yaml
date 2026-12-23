@@ -1,0 +1,84 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: wakepolicies.snooze.chefcontrol.github.io
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  group: snooze.chefcontrol.github.io
+  scope: Namespaced
+  names:
+    kind: WakePolicy
+    listKind: WakePolicyList
+    plural: wakepolicies
+    singular: wakepolicy
+    shortNames: [wpol]
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      additionalPrinterColumns:
+        - {name: Service, type: string, jsonPath: .spec.service}
+        - {name: Quiet time, type: string, jsonPath: .spec.quietTime}
+        - {name: Busy probe, type: string, jsonPath: .spec.busyProbe.path}
+        - {name: Age, type: date, jsonPath: .metadata.creationTimestamp}
+      schema:
+        openAPIV3Schema:
+          type: object
+          description: How snooze treats a set of pods. It never keeps a machine awake by itself.
+          required: [spec]
+          properties:
+            spec:
+              type: object
+              required: [selector]
+              properties:
+                selector:
+                  type: object
+                  description: Which pods it covers, by label, in the policy's own namespace.
+                  minProperties: 1
+                  additionalProperties:
+                    type: string
+                service:
+                  type: string
+                  description: The service that goes through the activator, in the same namespace.
+                  minLength: 1
+                  maxLength: 63
+                quietTime:
+                  type: string
+                  description: How long the service must be unused before its wake request ends.
+                  pattern: ^([0-9]+(\.[0-9]+)?(ms|s|m|h))+$
+                  x-kubernetes-validations:
+                    - rule: duration(self) >= duration('1s') && duration(self) <= duration('8760h')
+                      message: must be between 1s and 8760h
+                  maxLength: 32
+                  default: 20m
+                ignorePaths:
+                  type: array
+                  description: Web paths that never wake the machine or count as use. Each also covers the paths below it.
+                  maxItems: 64
+                  items:
+                    type: string
+                    pattern: ^/
+                    maxLength: 1024
+                busyProbe:
+                  type: object
+                  description: 'Asks each pod "are you busy?": 200 is busy, 204 is idle, anything else counts as busy.'
+                  required: [path, port]
+                  properties:
+                    path:
+                      type: string
+                      pattern: ^/
+                      maxLength: 1024
+                    port:
+                      type: integer
+                      minimum: 1
+                      maximum: 65535
+                    interval:
+                      type: string
+                      description: Time between two questions.
+                      pattern: ^([0-9]+(\.[0-9]+)?(ms|s|m|h))+$
+                      x-kubernetes-validations:
+                        - rule: duration(self) >= duration('1s') && duration(self) <= duration('8760h')
+                          message: must be between 1s and 8760h
+                      maxLength: 32
+                      default: 30s

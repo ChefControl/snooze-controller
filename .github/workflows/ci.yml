@@ -19,18 +19,35 @@ jobs:
           go-version-file: go.mod
       - run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
+      - uses: azure/setup-helm@v5 # the tests install the chart's permissions
+      # A real API server and etcd for the tests in ./test, which are skipped without them.
+      - name: Install the API server for tests
+        run: |
+          go install sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.25
+          assets=$("$(go env GOPATH)/bin/setup-envtest" use -p path 1.37.x) # on its own line, so that a failure counts
+          echo "KUBEBUILDER_ASSETS=$assets" >> "$GITHUB_ENV"
       - run: go test -race ./...
-      - uses: azure/setup-helm@v5
       - name: Chart lint and render
         run: |
-          helm lint charts/snooze-controller --strict --set traefik.wake.node=example
-          helm template t charts/snooze-controller --set traefik.wake.node=example \
-            --set auth.existingSecret=keys --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 >/dev/null
+          helm lint charts/snooze-controller --strict
+          helm template t charts/snooze-controller \
+            --set policyEditor.aggregate=true --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 >/dev/null
+
+  kind:
+    # Real Kubernetes in containers: a machine falls asleep, a call is held, and a wake signal brings it back.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: test/kind/run.sh
 
   image:
     # Publishes ghcr.io/<owner>/snooze-controller on pushes to main and on v* tags, never on PRs.
     if: github.event_name == 'push'
-    needs: test
+    needs: [test, kind]
     runs-on: ubuntu-latest
     permissions:
       contents: read

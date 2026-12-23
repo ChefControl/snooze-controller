@@ -1,5 +1,5 @@
-// Command snooze-controller suspends idle Kubernetes nodes to RAM and wakes them with
-// Wake-on-LAN on the next request. See docs/architecture.md.
+// Command snooze-controller keeps machines awake while a wake request names them and
+// suspends them to RAM when none does. See docs/architecture.md.
 package main
 
 import (
@@ -7,37 +7,33 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"os/signal"
-	"syscall"
 	"time"
 
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/clientcmd"
 
+	"snooze/controller/internal/boot"
 	"snooze/controller/internal/controller"
 )
 
 func main() {
 	cfg := controller.LoadConfig()
-	var rc *rest.Config
-	var err error
-	if kc := os.Getenv("KUBECONFIG"); kc != "" {
-		rc, err = clientcmd.BuildConfigFromFlags("", kc)
-	} else {
-		rc, err = rest.InClusterConfig()
+	rc := boot.Cluster()
+	for name, why := range controller.Dropped {
+		if os.Getenv(name) != "" {
+			log.Printf("%s no longer does anything: %s", name, why)
+		}
 	}
-	if err != nil {
-		log.Fatal(err)
-	}
+	rc.QPS, rc.Burst = 50, 100
 	cs, err := kubernetes.NewForConfig(rc)
 	if err != nil {
 		log.Fatal(err)
 	}
-	c, err := controller.New(cfg, cs)
+	dyn, err := dynamic.NewForConfig(rc)
 	if err != nil {
 		log.Fatal(err)
 	}
+	c := controller.New(cfg, cs, dyn)
 
 	srv := &http.Server{Addr: cfg.Listen, Handler: c.Handler(), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
@@ -46,9 +42,9 @@ func main() {
 		}
 	}()
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	ctx, stop := boot.Context()
 	defer stop()
-	log.Printf("snooze-controller listening on %s, tick %s, idle default %s", cfg.Listen, cfg.Tick, cfg.DefaultAfter)
+	log.Printf("snooze-controller listening on %s, tick %s", cfg.Listen, cfg.Tick)
 	c.Run(ctx)
 	shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

@@ -4,7 +4,8 @@ metadata:
   name: {{ include "snooze.name" . }}
   labels: {{- include "snooze.labels" . | nindent 4 }}
 ---
-# Nodes: watch, label, annotate, cordon; pods: find the ones to probe and set their readiness gate.
+# Nodes: label, annotate, cordon. Pods: find the ones to ask, and open the readiness gate of version 0.3.
+# Services and what belongs to them: lead a service that a policy names to the activator, and back.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -13,19 +14,37 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [nodes]
-    verbs: [get, list, watch, patch]
+    verbs: [get, list, patch]
   - apiGroups: [""]
     resources: [nodes/status, pods/status]
     verbs: [patch]
   - apiGroups: [""]
     resources: [pods]
-    verbs: [get, list, watch]
+    verbs: [list]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [list]
   - apiGroups: [""]
     resources: [events]
     verbs: [create]
-  - apiGroups: [coordination.k8s.io]
-    resources: [leases]
-    verbs: [get]
+  - apiGroups: [snooze.chefcontrol.github.io]
+    resources: [wakerequests]
+    verbs: [list, watch, create, patch, delete]
+  - apiGroups: [snooze.chefcontrol.github.io]
+    resources: [wakerequests/status]
+    verbs: [patch]
+  - apiGroups: [snooze.chefcontrol.github.io]
+    resources: [wakepolicies]
+    verbs: [list]
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [get, list, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [endpoints]
+    verbs: [delete]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [list, create, update, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -41,26 +60,69 @@ subjects:
     name: {{ include "snooze.name" . }}
     namespace: {{ .Release.Namespace }}
 ---
-# The suspend Jobs live in the release namespace.
+# The suspend and MAC lookup jobs run in the release namespace.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: snooze-jobs
+  name: {{ include "snooze.name" . }}
   labels: {{- include "snooze.labels" . | nindent 4 }}
 rules:
   - apiGroups: [batch]
     resources: [jobs]
-    verbs: [get, list, create, delete]
+    verbs: [get, create, delete]
+  # The reports of the relays.
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [list]
+  # The activator's report, and the ports it has to listen on.
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [snooze-activator, snooze-ports]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [snooze-ports]
+    verbs: [update]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: snooze-jobs
+  name: {{ include "snooze.name" . }}
   labels: {{- include "snooze.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: snooze-jobs
+  name: {{ include "snooze.name" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "snooze.name" . }}
+    namespace: {{ .Release.Namespace }}
+---
+# When each machine's kubelet last reported.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "snooze.name" . }}
+  namespace: kube-node-lease
+  labels: {{- include "snooze.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "snooze.name" . }}
+  namespace: kube-node-lease
+  labels: {{- include "snooze.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "snooze.name" . }}
 subjects:
   - kind: ServiceAccount
     name: {{ include "snooze.name" . }}
