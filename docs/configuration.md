@@ -45,12 +45,13 @@ spec:
 | `snooze/enabled=true` (label) | You | Snooze may suspend this machine. With `false` it is never suspended, but still woken. Without the label, snooze leaves it alone, once a sleep that has begun is undone |
 | `snooze/relay=true` (label) | You | Run a wake relay on this node. It must always be on |
 | `topology.kubernetes.io/zone` (label) | You | The local network the node is on |
-| `snooze/mac` | You, optional | MAC address for wake signals. Wins over the one that was looked up |
+| `snooze/mac` | You, optional | MAC address for wake signals. Wins over the one that was looked up. If it isn't valid, the machine never sleeps |
 | `snooze/found-mac` | Controller | The address that was looked up |
 | `snooze/boot-id` | Controller | The boot it was looked up for. Remove it to look again |
 | `snooze/state` (label), `snooze/since` | Controller | `awake`, `snoozing` or `waking`, and since when |
 | `snooze/blocked` | Controller | New work is held off for the last checks before a sleep |
-| `snooze/keep-cordon`, `snooze/wake-failures` | Controller | It was cordoned before; failed wakes in a row |
+| `snooze/keep-cordon` | Controller | It was cordoned before |
+| `snooze/wake-failures`, `snooze/suspend-failures` | Controller | How many wakes or suspends in a row did nothing |
 
 The zone may be set by the node's agent (k3s `node-label`). Set the `snooze/*` labels with `kubectl label`
 instead: an agent applies its labels again at every start, which would overwrite `snooze/state`.
@@ -65,7 +66,7 @@ Set these under `config:` in the chart's values. The defaults suit most setups.
 | `SNOOZE_TICK` | `5s` | Time between two passes |
 | `SNOOZE_GRACE` | `1m` | A machine sleeps after this long without a wake request |
 | `SNOOZE_BLOCK` | `2s` | New work is held off for at least this long before the last checks |
-| `SNOOZE_SETTLE` | `45s` | A wake counts only this long after the suspend job was created |
+| `SNOOZE_SETTLE` | `45s` | A wake counts only if the machine reported this long after the suspend job was created |
 | `SNOOZE_DEADLINE` | `3m` | Waking gives up after this |
 | `SNOOZE_RECOVERY` | `2m` | A snoozing machine that still answers this long after its suspend job is awake |
 | `SNOOZE_OFFLINE` | `1m` | An awake machine that is silent for this long is marked `snoozing` |
@@ -75,7 +76,7 @@ Set these under `config:` in the chart's values. The defaults suit most setups.
 | `SNOOZE_REPORT` | `10s` | Time between two reports. Keep it well under 30 seconds |
 | `SNOOZE_CHECK` | `500ms` | How often they look whether there is something to do |
 | **Activator** | | |
-| `SNOOZE_HOLD` | `3m` | How long a connection is held |
+| `SNOOZE_HOLD` | `3m` | How long a connection is held, and how long an upload may send nothing |
 | `SNOOZE_SNIFF` | `1s` | How long to wait for a caller to speak first, on a port that doesn't say what it carries |
 | **Relay** | | |
 | `SNOOZE_BROADCAST` | every network of the node | Comma-separated addresses to send wake signals to |

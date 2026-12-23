@@ -33,7 +33,7 @@ helm lint charts/snooze-controller --strict
 ```
 
 The tests in `test/` start a real API server, with the chart's permissions and a fake machine. They are
-**skipped** unless `KUBEBUILDER_ASSETS` says where it is, and they never touch a cluster of yours:
+**skipped** unless `KUBEBUILDER_ASSETS` says where it is (in CI that is an error), and they never touch a cluster of yours:
 
 ```bash
 go install sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.25
@@ -42,7 +42,7 @@ go test -race ./test            # LOGS=1 and -v show what the programs log
 ```
 
 With Go, Docker, kind, kubectl and Helm, `test/kind/run.sh` runs everything in a throwaway cluster with its own
-kubeconfig. There, "suspending" the worker only stops its kubelet, and a real wake signal starts it again.
+name and kubeconfig. There, "suspending" the worker only stops its kubelet, and a real wake signal starts it again.
 
 ## CI and releases
 

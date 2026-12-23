@@ -93,11 +93,18 @@ If other software in the cluster already uses the zone label, check first what a
 middleware answers nothing. The entrypoint and its routes can stay as they are.
 
 **4. Clean up your values and upgrade.** Remove `traefik` and `auth`; the chart refuses them. Under
-`config`, remove what the table below replaces. Don't use `--reuse-values`.
+`config`, remove what the table below replaces. Remove `image.digest` and `image.tag`, or set them to the
+new version: the old image has no activator and no relay. Don't use `--reuse-values`.
 
 ```bash
 helm upgrade snooze-controller oci://ghcr.io/chefcontrol/charts/snooze-controller \
   -n snooze-system -f values.yaml
+```
+
+Before you go on, all three programs must be ready:
+
+```bash
+kubectl -n snooze-system get deployments,daemonsets
 ```
 
 | Version 0.3 | Now |
@@ -148,14 +155,16 @@ In this order, because only a running controller gives the services back and wak
 1. Set `snooze/enabled=false` on every machine, and wake the ones that sleep with a manual wake request.
 2. Delete the policies, and wait until `kubectl get services -A -l snooze/managed` finds nothing.
 3. `helm uninstall snooze-controller -n snooze-system`
-4. The two CRDs stay. Delete them to remove all wake requests and policies for good.
+4. The two CRDs stay, and so do the ConfigMaps `snooze-ports` and `snooze-activator`. Delete the CRDs to
+   remove all wake requests and policies for good.
 
 ## Troubleshooting
 
 | Symptom | Likely cause | What to do |
 | --- | --- | --- |
 | Never goes to sleep | Something needs it | `kubectl get wakerequests` says what |
-| No wake request, but still awake; event `CannotWake` | It couldn't be woken again: no zone, no MAC address or no live relay | The event says which |
+| No wake request, but still awake; event `CannotWake` | It couldn't be woken again: no zone, no valid MAC address or no live relay | The event says which |
+| Event `SuspendFailed` | It was told to suspend but kept running: its firmware or a driver refuses | `systemctl suspend` on the machine, then `journalctl -b -u systemd-suspend` |
 | Event `RunsSnooze` | The controller or the activator runs on this machine, so it never sleeps | Set `nodeSelector` in the chart's values to an always-on node |
 | Event `ActivatorSilent` | The activator isn't running or can't reach the API server | Look at its pod and its logs |
 | Event `BusyProbeFailed` | The app doesn't answer `200` or `204` | Fix the app, or the path and port in the policy |

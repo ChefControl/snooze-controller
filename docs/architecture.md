@@ -46,7 +46,7 @@ They never talk to each other directly, only through the Kubernetes API.
 | **Suspend job** | A machine that goes to sleep | Runs `systemctl suspend`, once |
 
 All of them are in one image. A restart of any part loses nothing: everything that matters is on the wake
-requests, on the nodes and in Leases.
+requests, on the nodes, and in small reports in snooze's own namespace.
 
 ## Wake requests
 
@@ -78,7 +78,8 @@ reason again:
 | `manual` | You | You delete it, or `spec.until` has passed |
 
 - **Only a job that names a machine wakes it,** with `kubernetes.io/hostname` in its node selector. Any
-  other job is protected once it runs on an awake machine.
+  other job is protected once it runs on an awake machine. If its pod arrives just as the machine is
+  suspended, the machine is woken again.
 - **A running pod is not a reason.** A loaded model can stay in memory while its machine sleeps.
 - **Being logged in is not a reason** either. Create a manual request before you work on a machine.
 
@@ -110,8 +111,9 @@ sequenceDiagram
 listed as ready, and it must pass its own readiness probe *now*. HTTP, TCP and gRPC probes are run by the
 activator. A probe that runs a command in the pod can't be, so the activator waits for its result to
 change after the wake, or for as long as Kubernetes would need to notice a failure. A pod without a
-readiness probe has to accept a connection. A connection is held for up to 3 minutes. After that a web
-request gets a `503` and anything else is closed.
+readiness probe has to accept a connection. If the service has several pods on the machine, they share the
+work: a new connection goes to the next one in turn and stays with it. A connection is held for up to 3
+minutes. After that a web request gets a `503` and anything else is closed.
 
 **What counts as use.**
 
@@ -119,12 +121,18 @@ request gets a `503` and anything else is closed.
   connection doesn't count.
 - Everything else, including WebSockets and encrypted traffic, counts when data moves in either direction.
   Such a connection can stay open while the machine sleeps. New data on it wakes the machine first.
+- An upload that sends nothing for as long as a connection may be held is ended.
+- If the service moves to another machine, the old one stays awake until its last answers are finished.
 - Paths in the policy's `ignorePaths` never count and never wake anything. While the machine sleeps, they
   get `503 asleep` at once.
 
 **HTTP or not?** The activator goes by the service port's `appProtocol`, or a name such as `http` or
 `grpc-api`. If neither says, it looks at the first line the caller sends. If the caller says nothing for a
 second, it is treated as a protocol where the server speaks first.
+
+**Uploads.** The body of a held web request is read while its caller waits, up to 8 MiB for each and 32 MiB
+together. So if the caller gives up, the request is dropped and never arrives late. That can't be noticed for
+an HTTP/1 upload that doesn't fit.
 
 **How the routing works.** The controller changes three things, and undoes them when the policy is deleted:
 
@@ -134,14 +142,19 @@ second, it is treated as a protocol where the server speaks first.
 3. It creates a second service, `<service>-snooze`, which selects the pods. The activator finds them
    there. Connecting to it directly skips snooze and never wakes a machine.
 
+Which port of the activator belongs to which service is in the ConfigMap `snooze-ports` in snooze's
+namespace. The activator goes only by that, so nobody can take over another service's port with an
+EndpointSlice of their own.
+
 > [!NOTE]
 > If a tool such as Argo CD or Flux applies the service over and over, leave `spec.selector` out of its
 > manifest, or tell the tool to ignore that field. Otherwise the two keep undoing each other's change.
 
 **Limits.** Only TCP goes through the activator, so give a UDP port a service of its own. The service needs a
 cluster IP, so it can't be headless, and one whose endpoints you made by hand is left alone.
-Each service lives on one machine at a time. Web apps see the real caller in `X-Forwarded-For`; other apps
-see the activator's address. If the activator is down, its services can't be reached.
+Each service lives on one machine at a time. `sessionAffinity` has no effect. Web apps see the real caller in
+`X-Forwarded-For`; other apps see the activator's address. If the activator is down, its services can't be
+reached.
 
 ## Busy pods
 
@@ -162,13 +175,14 @@ The controller never sends a wake signal. It sets `snooze/state=waking` on the n
 same zone (`topology.kubernetes.io/zone`) sends a signal every 5 seconds until the mark is gone. One zone
 is one local network, and every network works the same way, the controller's own included.
 
-A relay renews a Lease every 10 seconds. If none in a zone has done so for 30 seconds, the controller warns
+A relay renews its Lease every 10 seconds. If none in a zone has done so for 30 seconds, the controller warns
 you (`CannotWake`) and lets no machine there go to sleep. A relay that can't report stops sending too,
 because what it last saw may be old. A relay on a machine that can sleep itself doesn't count.
 
 **MAC addresses** are looked up. When a machine has started (its boot ID changed), a small job on it picks
 the network card that leads to the router, prefers a cable over Wi-Fi, and the controller saves the address
-as `snooze/found-mac`. If you set `snooze/mac` yourself, yours is used.
+as `snooze/found-mac`. If you set `snooze/mac` yourself, yours is used. If it isn't a valid address, the
+machine stays awake, with a warning.
 
 ## Going to sleep
 
@@ -182,7 +196,8 @@ flowchart LR
 
 The activator writes its request first and only then checks for the block. The controller blocks first and
 only then reads the requests. So whichever comes first, one of them sees the other, and nothing is frozen
-because it arrived at the last second.
+because it arrived at the last second. If you change the machine's labels during the last checks, for
+instance to `snooze/enabled=false`, they start over.
 
 A machine only goes to sleep if it can be woken again. It needs a zone, a MAC address and a live relay. It
 also stays awake if snooze's own controller or activator runs on it.
@@ -204,13 +219,16 @@ stateDiagram-v2
 | awake → snoozing | No request for a while, and the checks above | `SNOOZE_GRACE` (1m), `SNOOZE_BLOCK` (2s) |
 | awake → snoozing | It stopped answering: powered off, crashed or unplugged. Event `SnoozeStateMismatch` | `SNOOZE_OFFLINE` (1m) |
 | snoozing → waking | A request names it, and it can be woken | |
-| waking → awake | Its kubelet has reported since the wake began | `SNOOZE_SETTLE` (45s) |
+| waking → awake | Its kubelet has reported since the wake began, and too late for the suspend job to still run | `SNOOZE_SETTLE` (45s) |
 | waking → snoozing | No answer in time. Event `SnoozeWakeFailed` | `SNOOZE_DEADLINE` (3m) |
 | snoozing → awake | It never slept, or somebody switched it on | `SNOOZE_RECOVERY` (2m) |
 
 - **The state says what the machine does,** not whether its pods are healthy.
 - **After a failed wake,** jobs and other lasting reasons are retried after 2, 4, 8 minutes and so on, up to
   an hour. A new request is tried at once. The traffic request ends, and the next caller makes a new one.
+- **After a suspend that did nothing,** the next one is tried after 2, 4, 8 minutes and so on, up to an hour,
+  with the warning `SuspendFailed`.
+- **A machine that somebody else cordoned** is still cordoned after a sleep.
 - **A machine you switch on yourself** goes back to sleep after about a minute if nothing needs it.
 - If the label says `awake` but the suspend job is still there, something else changed the label. Snooze
   then undoes the rest of the sleep (event `SnoozeRepaired`).
@@ -230,9 +248,9 @@ Each program has its own service account.
 
 | Program | May | May not |
 | --- | --- | --- |
-| Controller | Label, annotate and cordon nodes. Create and end wake requests. Read pods and jobs. Run its own jobs in its own namespace. Change services and their endpoints | Read secrets. Change workloads or policies |
-| Activator | Read nodes, pods, endpoints and policies. Create wake requests and write their status. Renew its Lease | End a request. Change a node or a service |
-| Relay | Read nodes. Write Leases in snooze's namespace | Anything else. It can't see pods or requests |
+| Controller | Label, annotate and cordon nodes. Create and end wake requests. Read pods and jobs. Run its own jobs in its own namespace. Change services and their endpoints. Hand out the activator's ports | Read secrets. Change workloads or policies |
+| Activator | Read nodes, pods, endpoints and policies. Create wake requests and write their status. Write its report | End a request. Change a node or a service |
+| Relay | Read nodes. Write Leases in snooze's namespace | Anything else. It can't see pods or requests, or report for the activator |
 | Suspend and lookup jobs | Nothing in the cluster. The suspend job is privileged on its machine | |
 
 The chart creates the ClusterRole `snooze-policy-editor`. Bind it in a namespace for people who may write

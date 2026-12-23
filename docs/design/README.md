@@ -331,7 +331,10 @@ Nothing in the design turned out to be impossible. These are the places where th
 |---|---|---|
 | API group | `snooze.chefcontrol.github.io/v1alpha1` | An API group must look like a domain name. This one belongs to the project |
 | Pointing a service at the activator | The controller takes the selector out of the normal service, creates the internal one, and undoes both when the policy goes away | You only write the policy, and callers keep the service's name and address |
-| "In use until it hears otherwise" | The activator writes when each service was last used, then renews a Lease. A traffic request ends only when that Lease is a quiet time newer than the last use | The controller can tell "quiet" from "the activator is gone", also after a restart of either |
+| "In use until it hears otherwise" | The activator writes when each service was last used, then reports the time in a ConfigMap. A traffic request ends only when that report is a quiet time newer than the last use | The controller can tell "quiet" from "the activator is gone", also after a restart of either. Relays can write Leases, so a Lease could be forged by one |
+| The activator's ports | The controller keeps them in a ConfigMap in its own namespace | An EndpointSlice can be changed by whoever owns its namespace |
+| Suspend that does nothing | A warning, and growing pauses between the tries | Otherwise the machine would be blocked every few minutes |
+| Job pod that arrives during the suspend | It wakes the machine again | Kubernetes places pods in several steps, so blocking first can't rule it out |
 | Closing the gate before a sleep | The readiness gate is no longer closed. The node is marked `snooze/blocked`, and the activator checks that | The activator is the only way in, so the pods don't have to change |
 | Relays | One that can't report stops sending. One on a machine that can sleep doesn't count as alive | What it last saw may be old, and nothing would wake that machine |
 | Machine that runs snooze | It never sleeps, with a warning | Nothing would be left to wake it |

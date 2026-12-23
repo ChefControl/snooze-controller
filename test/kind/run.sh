@@ -3,11 +3,12 @@
 # controllers. The worker node plays the machine: "suspending" it stops its kubelet, and a wake signal
 # for its MAC address starts it again. Nothing on this computer is ever suspended.
 #
-# Needs Go, docker, kind, kubectl and helm. It uses its own kubeconfig and deletes the cluster at the end.
+# Needs Go, docker, kind, kubectl and helm. It uses its own kubeconfig, and a cluster of its own that it deletes at the end.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-cluster=snooze-e2e
+cluster=snooze-e2e-$$ # never one that is already there
+created=
 machine=$cluster-worker
 always_on=$cluster-control-plane
 app_image=registry.k8s.io/e2e-test-images/agnhost:2.47
@@ -17,7 +18,7 @@ export KUBECONFIG=$work/kubeconfig
 
 finish() {
   code=$?
-  if [ $code -ne 0 ]; then
+  if [ $code -ne 0 ] && [ -n "$created" ]; then
     echo "=== failed ==="
     kubectl get nodes -L snooze/state -o wide || true
     kubectl describe node "$machine" | grep -E 'snooze|Ready|Taints|Unschedulable' || true
@@ -29,7 +30,7 @@ finish() {
     done
     docker exec "$machine" journalctl -u fake-suspend -n 30 --no-pager || true
   fi
-  kind delete cluster --name "$cluster" || true
+  if [ -n "$created" ]; then kind delete cluster --name "$cluster" || true; fi
   rm -rf "$work"
   exit $code
 }
@@ -53,6 +54,8 @@ kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 nodes: [{role: control-plane}, {role: worker}]
 Y
+if kind get clusters 2>/dev/null | grep -qx "$cluster"; then echo "there is already a cluster called $cluster"; exit 1; fi
+created=yes
 kind create cluster --name "$cluster" --config "$work/kind.yaml" --wait 120s
 docker build -q --provenance=false -t snooze-controller:e2e .
 kind load docker-image --name "$cluster" snooze-controller:e2e
