@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/dynamic"
@@ -128,6 +129,11 @@ func (c *Controller) Pass(ctx context.Context) {
 	if merr != nil {
 		logf("traefik metrics: %v", merr)
 	}
+	jobs, err := c.kube.Jobs(ctx)
+	if err != nil {
+		logf("list jobs: %v", err)
+		return
+	}
 	relays, err := c.kube.LiveRelays(ctx, nodes.Items, c.now())
 	if err != nil {
 		logf("list relays: %v", err)
@@ -144,7 +150,7 @@ func (c *Controller) Pass(ctx context.Context) {
 			continue
 		}
 		known[n.Name] = true
-		if err := c.reconcile(ctx, n, byNode[n.Name], relays, open, merr == nil); err != nil {
+		if err := c.reconcile(ctx, n, byNode[n.Name], jobs, relays, open, merr == nil); err != nil {
 			logf("%s: %v", n.Name, err)
 		}
 		c.settleProblems(n.Name)
@@ -180,7 +186,7 @@ func (c *Controller) unmanaged(ctx context.Context, nodes []corev1.Node, request
 	}
 }
 
-func (c *Controller) reconcile(ctx context.Context, n *corev1.Node, requests []api.WakeRequest, relays map[string]bool, open int, metricsOK bool) error {
+func (c *Controller) reconcile(ctx context.Context, n *corev1.Node, requests []api.WakeRequest, jobs map[string]*batchv1.Job, relays map[string]bool, open int, metricsOK bool) error {
 	now := c.now()
 	state := State(n.Labels[api.LabelState])
 	if state != Snoozing && state != Waking {
@@ -222,10 +228,15 @@ func (c *Controller) reconcile(ctx context.Context, n *corev1.Node, requests []a
 	if !traffic.IsZero() && now.Sub(traffic) < after && !(failures > 0 && state == Snoozing && !traffic.After(since)) {
 		reasons[api.NewRequest(n.Name, because).Name] = because
 	}
+	for _, b := range c.jobReasons(n, state, jobs, pods) {
+		reasons[api.NewRequest(n.Name, b).Name] = b
+	}
 	requests, err = c.syncRequests(ctx, n, requests, reasons, func(r *api.WakeRequest) string {
 		switch b := r.Spec.Because; {
 		case b.Manual != "":
 			return manualEnded(r, now)
+		case b.Job != "":
+			return c.jobEnded(b.Job, n, jobs, pods)
 		case b == because:
 			if metricsOK && now.Sub(later(traffic, r.ActiveAt())) >= after {
 				return "no traffic for " + after.String()
@@ -251,7 +262,7 @@ func (c *Controller) reconcile(ctx context.Context, n *corev1.Node, requests []a
 		Now: now, State: state, Since: since,
 		Enabled:   n.Labels[api.LabelEnabled] == "true",
 		Requested: len(requests) > 0,
-		Occupied:  c.kube.OtherJobsRunning(pods) > 0 || !metricsOK,
+		Occupied:  !metricsOK,
 		JobExists: job != nil,
 		Marked:    maintenanceOn(n),
 	}

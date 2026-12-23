@@ -27,6 +27,8 @@ type Kube struct {
 	cfg Config
 }
 
+const ownJobLabel = "snooze-job"
+
 func jobName(node string) string { return "snooze-" + node }
 
 func (k *Kube) patchNodeMeta(ctx context.Context, node string, labels, annos map[string]string) error {
@@ -114,21 +116,17 @@ func (k *Kube) SetGates(ctx context.Context, pods []corev1.Pod, value bool, now 
 	return n, nil
 }
 
-// OtherJobsRunning counts live Job pods on the node outside the controller's namespace.
-func (k *Kube) OtherJobsRunning(pods []corev1.Pod) int {
-	n := 0
-	for _, p := range pods {
-		if p.Namespace == k.cfg.Namespace || (p.Status.Phase != corev1.PodRunning && p.Status.Phase != corev1.PodPending) {
-			continue
-		}
-		for _, o := range p.OwnerReferences {
-			if o.Kind == "Job" {
-				n++
-				break
-			}
-		}
+// Jobs lists every job in the cluster by namespace/name.
+func (k *Kube) Jobs(ctx context.Context) (map[string]*batchv1.Job, error) {
+	l, err := k.c.BatchV1().Jobs("").List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
 	}
-	return n
+	out := make(map[string]*batchv1.Job, len(l.Items))
+	for i := range l.Items {
+		out[l.Items[i].Namespace+"/"+l.Items[i].Name] = &l.Items[i]
+	}
+	return out, nil
 }
 
 // GetJob returns one of snooze's own jobs, or nil.
@@ -158,7 +156,7 @@ func (k *Kube) CreateJob(ctx context.Context, j *batchv1.Job) error {
 // cluster.
 func (k *Kube) ownJob(name, node string, spec corev1.PodSpec) *batchv1.Job {
 	no := false
-	labels := map[string]string{"app.kubernetes.io/name": "snooze-job"}
+	labels := map[string]string{"app.kubernetes.io/name": ownJobLabel}
 	spec.NodeName = node
 	spec.RestartPolicy = corev1.RestartPolicyNever
 	spec.Tolerations = []corev1.Toleration{{Operator: corev1.TolerationOpExists}}

@@ -6,7 +6,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"snooze/controller/internal/api"
 )
@@ -140,17 +139,6 @@ func TestRequestsForUnknownMachines(t *testing.T) {
 	if s := w.requests()[0].Status; s.Phase != api.Failed || !strings.Contains(s.Message, "no machine called typo") {
 		t.Errorf("status: %+v", s)
 	}
-}
-
-// Until step 3, a running job only protects a machine that is awake.
-func TestRunningJobProtects(t *testing.T) {
-	w := newWorld(t)
-	p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "backup-x", Namespace: "apps",
-		OwnerReferences: []metav1.OwnerReference{{Kind: "Job", Name: "backup"}}},
-		Spec: corev1.PodSpec{NodeName: "gpu"}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
-	check(t, w.cs.Tracker().Add(p))
-	w.run(time.Hour)
-	w.want(Awake, "a job is running")
 }
 
 // The state label was reset to awake from outside while the machine slept, as an agent re-applying
